@@ -9,8 +9,10 @@ extends RefCounted
 ##   3. phase 1: download + verify everything to install; any failure aborts
 ##      before a folder changes
 ##   4. phase 2: swap each addon into place, then write the lock, remove
-##      orphans, then enable the plugins installed in this run and drop the
-##      removed ones from editor_plugins/enabled (only that line of project.godot)
+##      orphans, then enable the plugins of addons new to the lock in this run
+##      and drop the removed ones from editor_plugins/enabled (only that line of
+##      project.godot). Addons already in the lock, reinstalled or updated, keep
+##      whatever enabled state project.godot has.
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Semver = preload("res://addons/addonkit/core/semver.gd")
@@ -275,8 +277,15 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		removed.append(name)
 		msgs.append("removed %s" % name)
-	if not todo.is_empty() or not removed.is_empty():
-		var p := Installer.update_plugin_list(PackedStringArray(todo), removed, addons_root, project_file if save_project_settings else "")
+	# Only addons new to the lock are enabled; addons the lock already managed
+	# keep whatever state project.godot gives them (the user may have disabled
+	# them, or a fresh clone already lists them).
+	var enable := PackedStringArray()
+	for name in todo:
+		if not old.has(name):
+			enable.append(name)
+	if not enable.is_empty() or not removed.is_empty():
+		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
 		if not p.ok:
 			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
 	return {"ok": true, "messages": msgs, "error": ""}

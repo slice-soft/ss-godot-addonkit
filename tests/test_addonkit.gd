@@ -417,19 +417,65 @@ func test_add_locked_transitive_becomes_root() -> void:
 	check_eq(r.messages, PackedStringArray(["<root> -> dialogue -> event-bus", "<root> -> event-bus"]), "why shows both paths")
 
 
-func test_fresh_clone_enables_plugins() -> void:
+func _project(w: Dictionary, enabled: Array) -> String:
+	var pg: String = w.root + "/project.godot"
+	var f := FileAccess.open(pg, FileAccess.WRITE)
+	f.store_string("; keep\nconfig_version=5\n\n[application]\n\nconfig/name=\"t\"\n\n[editor_plugins]\n\nenabled=%s\n" % var_to_str(PackedStringArray(enabled)))
+	f.close()
+	return pg
+
+
+func test_fresh_clone_leaves_project_file() -> void:
 	var w := _world("clone")
 	_manifest(w, {"dialogue": "^1.0.0"})
 	await _install(w)
 	Installer.remove_tree(w.root + "/addons")
+	var listed := [w.root + "/addons/dialogue/plugin.cfg", w.root + "/addons/event-bus/plugin.cfg"]
+	var pg := _project(w, listed)
+	var before := _text(pg)
+	w.ak.save_project_settings = true
 	_save_enabled()
 	ProjectSettings.set_setting(ENABLED, PackedStringArray())
 	var r: Dictionary = await w.ak.install()
 	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
 	_restore_enabled()
 	check(r.ok, "ok " + str(r.error))
-	check(now.has(w.root + "/addons/dialogue/plugin.cfg"), "dialogue enabled")
-	check(now.has(w.root + "/addons/event-bus/plugin.cfg"), "event-bus enabled")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue files restored")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus files restored")
+	check_eq(_text(pg), before, "project.godot byte-identical")
+	check_eq(now, PackedStringArray(), "locked addons not enabled in memory either")
+
+
+func test_disabled_plugin_stays_disabled() -> void:
+	var w := _world("plugoff")
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	w.ak.save_project_settings = true
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "first install ok " + str(r.error))
+	var eb: String = w.root + "/addons/event-bus/plugin.cfg"
+	var dl: String = w.root + "/addons/dialogue/plugin.cfg"
+	check(_text(pg).contains(dl) and _text(pg).contains(eb), "new addons enabled on first install")
+	# The user disables dialogue.
+	_project(w, ["res://addons/user/plugin.cfg", eb])
+	var disabled := _text(pg)
+	Installer.remove_tree(w.root + "/addons/dialogue")
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg", eb]))
+	r = await w.ak.install()
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "installed dialogue 1.0.0"), "reinstall ok " + str(r.error))
+	check_eq(_text(pg), disabled, "install keeps dialogue disabled")
+	check(not now.has(dl), "not enabled in memory after install")
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg", eb]))
+	r = await w.ak.update()
+	now = PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "updated dialogue 1.0.0 -> 1.1.0"), "update ok " + str(r.error))
+	check_eq(_text(pg), disabled, "update keeps dialogue disabled")
+	check(not now.has(dl), "not enabled in memory after update")
 
 
 func test_update_download_403_keeps_install() -> void:

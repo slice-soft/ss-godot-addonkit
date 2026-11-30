@@ -41,6 +41,8 @@ godot --headless -s res://addons/addonkit/cli.gd -- <command>
 | `outdated` | List addons with a newer version available. |
 | `help` | Print usage. |
 
+Plugins: addonkit enables the editor plugin of an addon the first time it enters `addonkit.lock` (for example after `add`, or a new dependency). Addons already in the lock keep whatever enabled state `project.godot` has when they are reinstalled or updated, so a plugin you disabled stays disabled and a fresh clone's `project.godot` is left as committed. Removed addons are dropped from the enabled list. Only the `enabled=` line of `[editor_plugins]` is ever edited.
+
 Exit code is 0 on success and 1 on any error; errors go to stderr as `addonkit: error: ...`.
 
 ## Lockfile and CI
