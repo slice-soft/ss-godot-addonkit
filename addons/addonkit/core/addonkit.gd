@@ -1,0 +1,496 @@
+extends RefCounted
+## Facade: the commands the CLI and the editor dock call. Every command is async
+## and returns {ok, messages: PackedStringArray, error}.
+##
+## Flow shared by install / add / update / remove:
+##   1. read manifest + lock (any error -> fail, nothing written)
+##   2. build a target {name: {version, tag, url, sha256, path_hint, source,
+##      requested_by}} from the lock (when it covers the manifest) or a resolve
+##   3. phase 1: download + verify everything to install; any failure aborts
+##      before a folder changes
+##   4. phase 2: swap each addon into place, then write the lock, remove
+##      orphans, then enable the plugins of addons new to the lock in this run
+##      (not an adopted folder) and drop the removed ones from
+##      editor_plugins/enabled (only that line of project.godot). Addons
+##      already in the lock (reinstalled or updated) and an adopted folder keep
+##      whatever enabled state project.godot has.
+##      Every command result also carries enable / disable / updated (sorted
+##      names: new to the lock, removed, and re-swapped addons that were
+##      already locked), empty when nothing applies or on failure.
+##   5. after success, cached zips of urls no longer in the lock are pruned
+
+const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
+const Semver = preload("res://addons/addonkit/core/semver.gd")
+const Resolver = preload("res://addons/addonkit/core/resolver.gd")
+const Installer = preload("res://addons/addonkit/core/installer.gd")
+const Archive = preload("res://addons/addonkit/core/archive.gd")
+const SourceGithub = preload("res://addons/addonkit/core/source_github.gd")
+const GithubProvider = preload("res://addons/addonkit/core/github_provider.gd")
+const LockPlan = preload("res://addons/addonkit/core/lock_plan.gd")
+
+const ROOT := "<root>"
+
+var staging_root := "user://addonkit/staging"
+var cache_root := "user://addonkit/cache"
+var save_project_settings := true
+## When false, the core never touches editor_plugins/enabled (neither
+## ProjectSettings nor project.godot); the editor dock enables and disables
+## plugins itself, using the enable / disable lists of the result.
+var manage_plugins := true
+## Optional hook: called once, synchronously, with the names about to be
+## uninstalled, before the first folder is deleted.
+var before_remove: Callable
+
+var manifest_path: String
+var lock_path: String
+var addons_root: String
+## Its [editor_plugins] enabled line is edited when save_project_settings is on.
+var project_file: String
+var _fetcher
+
+
+## Serves Installer downloads from the provider's byte cache.
+class _CachedFetcher:
+	extends RefCounted
+	var _provider
+
+	func _init(provider) -> void:
+		_provider = provider
+
+	func get_bytes(url: String) -> Dictionary:
+		return await _provider.bytes_for(url)
+
+
+func _init(fetcher, project_root: String = "res://") -> void:
+	_fetcher = fetcher
+	manifest_path = project_root.path_join("addonkit.cfg")
+	lock_path = project_root.path_join("addonkit.lock")
+	addons_root = project_root.path_join("addons")
+	project_file = project_root.path_join("project.godot")
+
+
+# --- commands ---------------------------------------------------------------
+
+func install(frozen: bool = false) -> Dictionary:
+	return await _install(frozen, "", "install --frozen" if frozen else "install")
+
+
+func add(name: String, source: String, range_str: String, adopt: bool) -> Dictionary:
+	if not Installer.valid_name(name):
+		return _fail("\"%s\": not a valid addon name; use a plain folder name such as my-addon." % name)
+	if not ConfigIO.parse_source(source).ok:
+		return _fail("%s: invalid source '%s'; use github:<owner>/<repo>." % [name, source])
+	if range_str != "" and not Semver.parse_range(range_str).ok:
+		return _fail("%s: invalid version range '%s'; use ^X.Y.Z, ~X.Y.Z, =X.Y.Z or *." % [name, range_str])
+	var st := _load()
+	if not st.ok:
+		return _fail(st.error)
+	var spec: Dictionary = {}
+	var prev: Dictionary = st.manifest.get(name, {})
+	if str(prev.get("source", "")) == source:
+		spec = prev.duplicate()
+	spec["source"] = source
+	if range_str == "":
+		var listed: Dictionary = await _provider().versions(name, spec)
+		if not listed.get("ok", false):
+			return _fail("%s: %s" % [name, str(listed.get("error", "could not list versions"))])
+		var best: Dictionary = Resolver.highest(listed.get("versions", []), [Semver.parse_range("*")])
+		if best.is_empty():
+			return _fail("%s: no released version found in %s; pass a range explicitly." % [name, source])
+		range_str = "^" + Semver.to_str(best.version)
+	spec["version"] = range_str
+	var saved = _save_manifest()
+	var err := ConfigIO.write_manifest_entry(manifest_path, name, spec)
+	if err != OK:
+		_restore_manifest(saved)
+		return _fail("%s: cannot write %s (%s)." % [name, manifest_path, error_string(err)])
+	var cmd := "add %s %s %s%s" % [name, source, range_str, " --adopt" if adopt else ""]
+	var r: Dictionary = await _install(false, name if adopt else "", cmd)
+	if not r.ok:
+		_restore_manifest(saved)
+		r.error += " addonkit.cfg was left as it was."
+	return r
+
+
+func update(name: String = "") -> Dictionary:
+	if name != "" and not Installer.valid_name(name):
+		return _fail("\"%s\": not a valid addon name." % name)
+	var st := _load()
+	if not st.ok:
+		return _fail(st.error)
+	if name != "" and not st.lock.has(name):
+		return _fail("%s is not in addonkit.lock; add it with `add` or run `install` first." % name)
+	var provider = _provider()
+	var opts := {}
+	if name != "":
+		opts = {"floors": LockPlan.floors(st.lock), "latest": {name: true}}
+	var plan: Dictionary = await _resolve_target(st, provider, "latest" if name == "" else "min", opts)
+	if not plan.ok:
+		return _fail(plan.error)
+	return await _apply(st, provider, plan.target, false, "", "update %s" % name if name != "" else "update")
+
+
+func remove(name: String) -> Dictionary:
+	if not Installer.valid_name(name):
+		return _fail("\"%s\": not a valid addon name." % name)
+	var st := _load()
+	if not st.ok:
+		return _fail(st.error)
+	if not st.manifest.has(name):
+		var listed: Array = st.manifest.keys()
+		listed.sort()
+		return _fail("%s is not in addonkit.cfg; it lists: %s." % [name, ", ".join(listed) if not listed.is_empty() else "nothing"])
+	var saved = _save_manifest()
+	var err := ConfigIO.remove_manifest_entry(manifest_path, name)
+	if err != OK:
+		return _fail("%s: cannot write %s (%s)." % [name, manifest_path, error_string(err)])
+	st.manifest.erase(name)
+	var provider = _provider()
+	var plan: Dictionary = await _resolve_target(st, provider, "min", {"floors": LockPlan.floors(st.lock)})
+	var r: Dictionary
+	if not plan.ok:
+		r = _fail(plan.error)
+	else:
+		r = await _apply(st, provider, plan.target, false, "", "remove %s" % name)
+	if not r.ok:
+		_restore_manifest(saved)
+		r.error += " addonkit.cfg was left as it was."
+		return r
+	if plan.target.has(name):
+		r.messages.append("%s is still required by %s" % [name, ", ".join(plan.target[name].requested_by)])
+	return r
+
+
+func why(name: String) -> Dictionary:
+	if not Installer.valid_name(name):
+		return _fail("\"%s\": not a valid addon name." % name)
+	var st := _load()
+	if not st.ok:
+		return _fail(st.error)
+	if not st.lock.has(name):
+		return _fail("%s is not in addonkit.lock; run `install` or check the name." % name)
+	return {"ok": true, "messages": LockPlan.why_paths(st.lock, name), "error": ""}
+
+
+## Synchronous and offline: one row per manifest or lock name, sorted by name,
+## for the editor dock's table. {ok, error, rows}; each row is
+## {name, range, source, locked, requested_by, state}. range is the manifest
+## range ("" for a transitive dependency); locked is the lock version or "".
+## state: "unused" (locked, nothing reaches it), "needs install" (the manifest
+## wants it and the lock does not cover it), "missing" (locked but its folder is
+## gone), else "installed". Writes nothing.
+func status() -> Dictionary:
+	var st := _load()
+	if not st.ok:
+		return {"ok": false, "error": st.error, "rows": []}
+	var drifting := {}
+	for line in LockPlan.drift(st.manifest, st.lock):
+		drifting[line.get_slice(" (", 0)] = true
+	var names := {}
+	for name in st.manifest:
+		names[name] = true
+	for name in st.lock:
+		names[name] = true
+	var rows: Array = []
+	for name in _sorted(names):
+		var spec: Dictionary = st.manifest.get(name, {})
+		var e: Dictionary = st.lock.get(name, {})
+		var by := PackedStringArray()
+		for r in e.get("requested_by", []):
+			if r != ROOT:
+				by.append(r)
+		var state := "installed"
+		if drifting.has(name):
+			state = "needs install" if st.manifest.has(name) else "unused"
+		elif not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(addons_root.path_join(name))):
+			state = "missing"
+		rows.append({
+			"name": name,
+			"range": str(spec.get("version", "")) if st.manifest.has(name) else "",
+			"source": str(spec.get("source", e.get("source", ""))),
+			"locked": str(e.get("version", "")),
+			"requested_by": by,
+			"state": state,
+		})
+	return {"ok": true, "error": "", "rows": rows}
+
+
+## Reads only tag lists (no archive downloads). For each locked addon:
+## "name current -> wanted", wanted being the highest version its manifest
+## range allows (latest for a transitive dependency), plus
+## "(latest X, outside range R)" when a newer version exists beyond the range.
+## Never suggests a version below the locked one (a locked prerelease, or a
+## tag deleted upstream). An addon whose tags cannot be listed gets a
+## "name: error" line; the others are still reported and ok is false.
+func outdated() -> Dictionary:
+	var st := _load()
+	if not st.ok:
+		return _fail(st.error)
+	var provider = _provider()
+	var any := Semver.parse_range("*")
+	var msgs := PackedStringArray()
+	var failed := PackedStringArray()
+	for name in _sorted(st.lock):
+		var e: Dictionary = st.lock[name]
+		var spec: Dictionary = st.manifest[name] if st.manifest.has(name) else _transitive_spec(e)
+		var listed: Dictionary = await provider.versions(name, spec)
+		if not listed.get("ok", false):
+			var err := str(listed.get("error", "could not list versions"))
+			msgs.append(err if err.begins_with(name + ": ") else "%s: %s" % [name, err])
+			failed.append(name)
+			continue
+		var available: Array = listed.get("versions", [])
+		var current := Semver.parse(e.version)
+		var range_s := ""
+		var top := Resolver.highest(available, [any])
+		var wanted: Dictionary = top.get("version", {})
+		if st.manifest.has(name):
+			range_s = str(spec.get("version", "*"))
+			wanted = Resolver.highest(available, [Semver.parse_range(range_s)]).get("version", {})
+		if not _newer(wanted, current):
+			wanted = current
+		var latest: Dictionary = top.get("version", {})
+		if not _newer(latest, wanted):
+			latest = wanted
+		if not _newer(wanted, current) and not _newer(latest, current):
+			continue
+		var line := "%s %s -> %s" % [name, e.version, Semver.to_str(wanted)]
+		if _newer(latest, wanted):
+			line += " (latest %s, outside range %s)" % [Semver.to_str(latest), range_s]
+		msgs.append(line)
+	if not failed.is_empty():
+		return _fail("could not list versions for %s; check the source and network, then re-run `outdated`." % ", ".join(failed), msgs)
+	if msgs.is_empty():
+		msgs.append("all addons are up to date")
+	return {"ok": true, "messages": msgs, "error": ""}
+
+
+## True when a and b are parsed versions and a > b.
+static func _newer(a: Dictionary, b: Dictionary) -> bool:
+	return a.get("ok", false) and b.get("ok", false) and Semver.compare(a, b) > 0
+
+
+## The spec a transitive lock entry was resolved with, as far as the lock
+## records it: its source, and the tag prefix its locked tag implies.
+static func _transitive_spec(e: Dictionary) -> Dictionary:
+	var spec := {"source": e.source}
+	var tag: String = e.tag
+	var version: String = e.version
+	if tag.ends_with(version) and tag.length() > version.length():
+		spec["tag_prefix"] = tag.substr(0, tag.length() - version.length())
+	return spec
+
+
+# --- shared flow ------------------------------------------------------------
+
+## cmd: the command line to re-run after a partial failure.
+func _install(frozen: bool, adopt_name: String, cmd: String) -> Dictionary:
+	var st := _load()
+	if not st.ok:
+		return _fail(st.error)
+	var drift := LockPlan.drift(st.manifest, st.lock)
+	if frozen:
+		if not st.lock_exists:
+			return _fail("addonkit.lock not found; run install without --frozen to create it.")
+		if not drift.is_empty():
+			return _fail("addonkit.lock is out of date for %s; run `install` (or `update`) without --frozen to refresh it." % ", ".join(drift))
+	var provider = _provider()
+	if drift.is_empty():
+		return await _apply(st, provider, LockPlan.target_from_lock(st.lock), frozen, adopt_name, cmd)
+	var plan: Dictionary = await _resolve_target(st, provider, "min", {"floors": LockPlan.floors(st.lock)})
+	if not plan.ok:
+		return _fail(plan.error)
+	return await _apply(st, provider, plan.target, false, adopt_name, cmd)
+
+
+## Resolves the manifest and turns the picks into a target with download urls.
+## An unchanged pick (same tag, url and source as the lock) keeps the locked
+## sha256, so it is verified when reinstalled and skipped when already present.
+func _resolve_target(st: Dictionary, provider, mode: String, opts: Dictionary) -> Dictionary:
+	var res: Dictionary = await Resolver.new().resolve(st.manifest, provider, mode, opts)
+	if not res.ok:
+		return {"ok": false, "target": {}, "error": res.error}
+	var target := {}
+	for name in _sorted(res.picks):
+		var pick: Dictionary = res.picks[name]
+		var u: Dictionary = await provider.url_for(name, pick.spec, pick.tag)
+		if not u.ok:
+			return {"ok": false, "target": {}, "error": u.error}
+		var source := str(pick.spec.get("source", ""))
+		var old: Dictionary = st.lock.get(name, {})
+		var same: bool = not old.is_empty() and old.tag == pick.tag and old.url == u.url and old.source == source
+		target[name] = {
+			"version": Semver.to_str(pick.version), "tag": pick.tag, "url": u.url,
+			"sha256": old.sha256 if same else "", "path_hint": str(pick.spec.get("path", "")),
+			"source": source, "requested_by": pick.requested_by,
+		}
+	return {"ok": true, "target": target, "error": ""}
+
+
+func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_name: String, cmd: String) -> Dictionary:
+	var old: Dictionary = st.lock
+	var msgs := PackedStringArray()
+	var names := _sorted(target)
+	var todo: Array = []
+	# Phase 1: everything that could fail before a folder changes.
+	for name in names:
+		var t: Dictionary = target[name]
+		var o: Dictionary = old.get(name, {})
+		var exists := DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(addons_root.path_join(name)))
+		var current: bool = exists and not o.is_empty() and o.tag == t.tag and t.sha256 != "" and o.sha256 == t.sha256
+		if exists and not old.has(name) and name != adopt_name:
+			return _fail("%s: %s already exists and is not managed by addonkit. Re-run `add %s` with --adopt to take it over (its files will be replaced), or move it away." % [
+				name, addons_root.path_join(name), name], msgs)
+		if current and not frozen:
+			continue
+		var b: Dictionary = await provider.bytes_for(t.url, t.sha256)
+		if not b.ok:
+			return _fail("%s: download failed: %s" % [name, b.error], msgs)
+		var got := Archive.sha256_bytes(b.bytes)
+		if t.sha256 != "" and got != t.sha256:
+			return _fail("%s: checksum mismatch (expected %s, got %s). The download may be corrupt or the release changed; run `update %s` to refresh addonkit.lock." % [
+				name, t.sha256, got, name], msgs)
+		if not current:
+			todo.append(name)
+	# Phase 2: swap into place.
+	var inst = Installer.new(_CachedFetcher.new(provider), addons_root, staging_root)
+	var new_lock := {}
+	var swapped := PackedStringArray()
+	for name in names:
+		var t: Dictionary = target[name]
+		var entry := {"version": t.version, "source": t.source, "tag": t.tag, "url": t.url,
+			"sha256": t.sha256, "path": t.path_hint, "requested_by": t.requested_by}
+		if todo.has(name):
+			var r: Dictionary = await inst.install_one(name, t.url, t.sha256, t.path_hint, name == adopt_name, old)
+			if not r.ok:
+				return _fail("%s%s addonkit.lock was not changed; fix the problem and re-run `%s`." % [
+					r.error, _roll_back_new(inst, swapped, target, old, adopt_name), cmd], msgs)
+			swapped.append(name)
+			entry.sha256 = r.sha256
+			entry.path = r.path
+			if old.has(name) and old[name].version != t.version:
+				msgs.append("updated %s %s -> %s" % [name, old[name].version, t.version])
+			else:
+				msgs.append("installed %s %s" % [name, t.version])
+		else:
+			entry.path = old[name].path
+			msgs.append("%s %s up to date" % [name, t.version])
+		new_lock[name] = entry
+	var wrote_lock := false
+	if not frozen and (st.lock_exists or not new_lock.is_empty()):
+		var err := ConfigIO.write_lock(lock_path, new_lock)
+		if err != OK:
+			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
+		wrote_lock = true
+	var removed := PackedStringArray()
+	var doomed := PackedStringArray()
+	for name in _sorted(old):
+		if not target.has(name):
+			doomed.append(name)
+	if not doomed.is_empty() and before_remove.is_valid():
+		before_remove.call(doomed)
+	for name in doomed:
+		if inst.uninstall(name) != OK:
+			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
+		removed.append(name)
+		msgs.append("removed %s" % name)
+	# Only addons new to the lock whose folder did not exist before are enabled,
+	# and only when the folder has a plugin.cfg (a library addon has no editor
+	# plugin to enable; the dock enables every name listed here).
+	# Addons the lock already managed, and an adopted folder, keep whatever
+	# state project.godot gives them (the user may have disabled them, or a
+	# fresh clone already lists them).
+	var enable := PackedStringArray()
+	var updated := PackedStringArray()
+	for name in todo:
+		if not old.has(name) and name != adopt_name:
+			if Installer.has_plugin_cfg(addons_root, name):
+				enable.append(name)
+		elif old.has(name):
+			updated.append(name)
+	if manage_plugins and (not enable.is_empty() or not removed.is_empty()):
+		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
+		if not p.ok:
+			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
+	if wrote_lock:
+		var keep: Array = []
+		for name in new_lock:
+			keep.append(new_lock[name].url)
+		provider.prune(keep)
+	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated}
+
+
+## After a phase-2 failure: addons swapped in this run that are new to the lock
+## (and not adopted) had no folder before, so they are uninstalled again, else
+## re-running the command would refuse them as unmanaged. Addons the lock
+## already managed (or the adopted one) keep their new files; re-running the
+## same command finishes the job. Returns the sentence for the error message.
+func _roll_back_new(inst, swapped: PackedStringArray, target: Dictionary, old: Dictionary, adopt_name: String) -> String:
+	var kept := PackedStringArray()
+	var removed := PackedStringArray()
+	var stuck := PackedStringArray()
+	for name in swapped:
+		var label := "%s %s" % [name, target[name].version]
+		if old.has(name) or name == adopt_name:
+			kept.append(label)
+		elif inst.uninstall(name) == OK:
+			removed.append(label)
+		else:
+			stuck.append(addons_root.path_join(name))
+	var out := ""
+	if not kept.is_empty():
+		out += " Kept from this run: %s." % ", ".join(kept)
+	if not removed.is_empty():
+		out += " Removed again (new in this run): %s." % ", ".join(removed)
+	if not stuck.is_empty():
+		out += " Could not remove %s; delete it by hand before re-running." % ", ".join(stuck)
+	return out
+
+
+# --- helpers ----------------------------------------------------------------
+
+## {ok, error, manifest, lock, lock_exists}
+func _load() -> Dictionary:
+	var m := ConfigIO.read_deps(manifest_path)
+	if not m.ok:
+		return {"ok": false, "error": "%s. Fix addonkit.cfg and re-run." % m.error}
+	var l := ConfigIO.read_lock(lock_path)
+	if not l.ok:
+		return {"ok": false, "error": "%s. Fix addonkit.lock (or restore it from version control) and re-run; it was not changed." % l.error}
+	for name in m.deps:
+		if not Installer.valid_name(name):
+			return {"ok": false, "error": "\"%s\": not a valid addon name. Fix the key in addonkit.cfg." % name}
+	for name in l.entries:
+		if not Installer.valid_name(name):
+			return {"ok": false, "error": "\"%s\": not a valid addon name. Fix the section in addonkit.lock." % name}
+	return {"ok": true, "error": "", "manifest": m.deps, "lock": l.entries, "lock_exists": FileAccess.file_exists(lock_path)}
+
+
+func _provider():
+	return GithubProvider.new(SourceGithub.new(_fetcher), _fetcher, cache_root)
+
+
+## The manifest file's bytes, or null when it does not exist.
+func _save_manifest():
+	return FileAccess.get_file_as_bytes(manifest_path) if FileAccess.file_exists(manifest_path) else null
+
+
+func _restore_manifest(saved) -> void:
+	if saved == null:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(manifest_path))
+		return
+	var f := FileAccess.open(manifest_path, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(saved)
+		f.close()
+
+
+static func _sorted(d: Dictionary) -> Array:
+	var out := d.keys()
+	out.sort()
+	return out
+
+
+static func _fail(error: String, messages: PackedStringArray = PackedStringArray()) -> Dictionary:
+	return {"ok": false, "messages": messages, "error": error,
+		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray()}

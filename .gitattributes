@@ -1,0 +1,21 @@
+# Normalize EOL for all files that Git considers text files.
+* text=auto eol=lf
+
+# Changelogs are append-mostly: use the built-in `union` merge driver so a
+# promotion (release -> main) never conflicts on changelog content.
+# `union` is a git built-in and is honored by GitHub's server-side merge.
+#
+# A pattern with no slash matches at any depth, so this covers
+# addons/addonkit/CHANGELOG*.md.
+#
+# Deliberately NOT applied to `.release-please-manifest*.json`: `union` concatenates
+# both sides' hunks, which on JSON produces duplicate keys and invalid syntax, and
+# would break release-please. Keep this limited to the .md files.
+#
+# The rc channel (release branch) writes to CHANGELOG-rc.md, so prerelease notes
+# never mix into the stable CHANGELOG.md.
+CHANGELOG.md    merge=union
+CHANGELOG-rc.md merge=union
+
+# Test fixtures and release archives.
+*.zip binary

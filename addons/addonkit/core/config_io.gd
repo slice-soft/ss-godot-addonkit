@@ -1,0 +1,152 @@
+extends RefCounted
+## Reads and writes addonkit.cfg (manifest), addonkit.lock and the [dependencies]
+## section of plugin.cfg. All functions are static; load with preload().
+
+const MANIFEST := "res://addonkit.cfg"
+const LOCKFILE := "res://addonkit.lock"
+
+const LOCK_KEYS := ["version", "source", "tag", "url", "sha256", "path"]
+## Lock keys that may not be "". `path` may: "" is the archive root.
+const REQUIRED_LOCK_VALUES := ["version", "source", "tag", "url", "sha256"]
+const OPTIONAL_KEYS := ["tag_prefix", "path", "asset"]
+
+
+static func parse_source(s: String) -> Dictionary:
+	if not s.begins_with("github:"):
+		return {"ok": false}
+	var parts := s.substr("github:".length()).split("/")
+	if parts.size() != 2 or parts[0] == "" or parts[1] == "":
+		return {"ok": false}
+	return {"ok": true, "owner": parts[0], "repo": parts[1]}
+
+
+static func read_deps(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return _deps_result(true, {}, "")
+	var cfg := ConfigFile.new()
+	var err := cfg.load(path)
+	if err != OK:
+		return _deps_result(false, {}, "%s: cannot parse (%s)" % [path, error_string(err)])
+	return _deps_from_cfg(cfg, path)
+
+
+static func read_deps_from_text(text: String) -> Dictionary:
+	var cfg := ConfigFile.new()
+	var err := cfg.parse(text)
+	if err != OK:
+		return _deps_result(false, {}, "cannot parse config text (%s)" % error_string(err))
+	return _deps_from_cfg(cfg, "config text")
+
+
+static func _deps_result(ok: bool, deps: Dictionary, error: String) -> Dictionary:
+	return {"ok": ok, "deps": deps, "error": error}
+
+
+static func _deps_from_cfg(cfg: ConfigFile, where: String) -> Dictionary:
+	var deps := {}
+	if not cfg.has_section("dependencies"):
+		return _deps_result(true, deps, "")
+	for key in cfg.get_section_keys("dependencies"):
+		var value = cfg.get_value("dependencies", key)
+		if typeof(value) != TYPE_DICTIONARY:
+			return _deps_result(false, {}, "%s: dependency '%s' must be a dictionary with a \"source\"" % [where, key])
+		var src = value.get("source", "")
+		if typeof(src) != TYPE_STRING or not parse_source(src).ok:
+			return _deps_result(false, {}, "%s: dependency '%s' needs source=\"github:<owner>/<repo>\" (got %s)" % [where, key, var_to_str(src)])
+		var dep := {"source": src, "version": "*", "tag_prefix": "", "path": "", "asset": ""}
+		if value.has("version"):
+			dep["version"] = str(value["version"])
+		for k in OPTIONAL_KEYS:
+			if value.has(k):
+				dep[k] = str(value[k])
+		deps[String(key)] = dep
+	return _deps_result(true, deps, "")
+
+
+static func write_manifest_entry(path: String, name: String, spec: Dictionary) -> int:
+	if not parse_source(str(spec.get("source", ""))).ok:
+		return ERR_INVALID_PARAMETER
+	var cfg := ConfigFile.new()
+	if FileAccess.file_exists(path):
+		var err := cfg.load(path)
+		if err != OK:
+			return err
+	var entry := {"source": spec.get("source", "")}
+	var version := str(spec.get("version", "*"))
+	if version != "*" or spec.has("version"):
+		entry["version"] = version
+	for k in OPTIONAL_KEYS:
+		var v := str(spec.get(k, ""))
+		if v != "":
+			entry[k] = v
+	cfg.set_value("dependencies", name, entry)
+	return cfg.save(path)
+
+
+static func remove_manifest_entry(path: String, name: String) -> int:
+	if not FileAccess.file_exists(path):
+		return OK
+	var cfg := ConfigFile.new()
+	var err := cfg.load(path)
+	if err != OK:
+		return err
+	if not cfg.has_section_key("dependencies", name):
+		return OK
+	cfg.erase_section_key("dependencies", name)
+	return cfg.save(path)
+
+
+static func read_lock(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return _lock_result(true, {}, "")
+	var cfg := ConfigFile.new()
+	var err := cfg.load(path)
+	if err != OK:
+		return _lock_result(false, {}, "%s: cannot parse lockfile (%s)" % [path, error_string(err)])
+	var out := {}
+	for section in cfg.get_sections():
+		var e := {}
+		for k in LOCK_KEYS:
+			if not cfg.has_section_key(section, k):
+				return _lock_result(false, {}, "%s: [%s] is missing key '%s'" % [path, section, k])
+			var v = cfg.get_value(section, k)
+			if typeof(v) != TYPE_STRING:
+				return _lock_result(false, {}, "%s: [%s] key '%s' must be a string" % [path, section, k])
+			e[k] = v
+		for k in REQUIRED_LOCK_VALUES:
+			if String(e[k]) == "":
+				return _lock_result(false, {}, "%s: [%s] key '%s' is empty" % [path, section, k])
+		if not String(e.url).begins_with("https://"):
+			return _lock_result(false, {}, "%s: [%s] key 'url' must start with https:// (got \"%s\")" % [path, section, e.url])
+		if not cfg.has_section_key(section, "requested_by"):
+			return _lock_result(false, {}, "%s: [%s] is missing key 'requested_by'" % [path, section])
+		var rb = cfg.get_value(section, "requested_by")
+		if typeof(rb) != TYPE_ARRAY and typeof(rb) != TYPE_PACKED_STRING_ARRAY:
+			return _lock_result(false, {}, "%s: [%s] key 'requested_by' must be an array of strings" % [path, section])
+		var req := []
+		for r in rb:
+			if typeof(r) != TYPE_STRING:
+				return _lock_result(false, {}, "%s: [%s] key 'requested_by' must be an array of strings" % [path, section])
+			req.append(r)
+		e["requested_by"] = req
+		out[String(section)] = e
+	return _lock_result(true, out, "")
+
+
+static func _lock_result(ok: bool, entries: Dictionary, error: String) -> Dictionary:
+	return {"ok": ok, "entries": entries, "error": error}
+
+
+static func write_lock(path: String, entries: Dictionary) -> int:
+	var cfg := ConfigFile.new()
+	var names := entries.keys()
+	names.sort()
+	for name in names:
+		var e: Dictionary = entries[name]
+		for k in LOCK_KEYS:
+			cfg.set_value(name, k, str(e.get(k, "")))
+		var req := []
+		for r in e.get("requested_by", []):
+			req.append(str(r))
+		cfg.set_value(name, "requested_by", req)
+	return cfg.save(path)
