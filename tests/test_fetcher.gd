@@ -75,7 +75,7 @@ func test_fake_error_status() -> void:
 	var j: Dictionary = await f.get_json(API)
 	check(not j.ok, "403 not ok")
 	check_eq(j.status, 403, "status kept")
-	check(j.error.contains("GITHUB_TOKEN"), "rate limit hint")
+	check(j.error.contains("Set the addonkit/github_token editor setting (Editor Settings) or the GITHUB_TOKEN environment variable to raise the limit, then re-run."), "rate limit hint: " + j.error)
 
 
 func test_http_headers() -> void:
@@ -141,7 +141,7 @@ func test_rate_limit_message() -> void:
 	for status in [403, 429]:
 		var msg := HttpFetcher._error_for(status, API)
 		check(msg.contains("GITHUB_TOKEN"), "%d mentions env" % status)
-		check(not msg.contains("addonkit/github_token"), "%d does not promise an editor setting" % status)
+		check(msg.contains("Set the addonkit/github_token editor setting (Editor Settings) or the GITHUB_TOKEN environment variable to raise the limit, then re-run."), "%d names the editor setting and the env var" % status)
 		check(msg.contains(API), "%d names the url" % status)
 		check_eq(HttpFetcher._error_for(status, CODELOAD), "%s returned %d" % [CODELOAD, status], "%d elsewhere is plain" % status)
 		check(msg.to_lower().contains("rate limit"), "%d mentions rate limit" % status)
