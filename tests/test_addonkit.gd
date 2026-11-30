@@ -228,13 +228,33 @@ func test_outdated() -> void:
 	_manifest(w, {"dialogue": "^1.0.0"})
 	await _install(w)
 	var before := _text(w.root + "/addonkit.lock")
+	w.f.byte_calls.clear()
 	var r: Dictionary = await w.ak.outdated()
 	check(r.ok, "ok " + str(r.error))
 	check_eq(r.messages, PackedStringArray(["dialogue 1.0.0 -> 1.1.0"]), "dialogue outdated")
+	check_eq(w.f.byte_calls.size(), 0, "outdated downloads nothing")
 	check_eq(_text(w.root + "/addonkit.lock"), before, "read-only")
 	await w.ak.update()
 	r = await w.ak.outdated()
 	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "up to date")
+
+
+func test_outdated_reads_tags_only() -> void:
+	var w := _world("outdtags", ["dialogue-v2.0.0", "event-bus-v0.1.1"])
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	# Drop every archive so a download would fail the command.
+	for url in w.f.routes.keys():
+		if not String(url).begins_with(API):
+			w.f.routes.erase(url)
+	Installer.remove_tree(w.ak.cache_root)
+	w.f.byte_calls.clear()
+	var r: Dictionary = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray([
+		"dialogue 1.0.0 -> 1.1.0 (latest 2.0.0, outside range ^1.0.0)",
+		"event-bus 0.1.0 -> 0.1.1"]), "wanted, latest and transitive lines")
+	check_eq(w.f.byte_calls.size(), 0, "zero downloads")
 
 
 func test_frozen_rejects_checksum_mismatch() -> void:
@@ -417,19 +437,65 @@ func test_add_locked_transitive_becomes_root() -> void:
 	check_eq(r.messages, PackedStringArray(["<root> -> dialogue -> event-bus", "<root> -> event-bus"]), "why shows both paths")
 
 
-func test_fresh_clone_enables_plugins() -> void:
+func _project(w: Dictionary, enabled: Array) -> String:
+	var pg: String = w.root + "/project.godot"
+	var f := FileAccess.open(pg, FileAccess.WRITE)
+	f.store_string("; keep\nconfig_version=5\n\n[application]\n\nconfig/name=\"t\"\n\n[editor_plugins]\n\nenabled=%s\n" % var_to_str(PackedStringArray(enabled)))
+	f.close()
+	return pg
+
+
+func test_fresh_clone_leaves_project_file() -> void:
 	var w := _world("clone")
 	_manifest(w, {"dialogue": "^1.0.0"})
 	await _install(w)
 	Installer.remove_tree(w.root + "/addons")
+	var listed := [w.root + "/addons/dialogue/plugin.cfg", w.root + "/addons/event-bus/plugin.cfg"]
+	var pg := _project(w, listed)
+	var before := _text(pg)
+	w.ak.save_project_settings = true
 	_save_enabled()
 	ProjectSettings.set_setting(ENABLED, PackedStringArray())
 	var r: Dictionary = await w.ak.install()
 	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
 	_restore_enabled()
 	check(r.ok, "ok " + str(r.error))
-	check(now.has(w.root + "/addons/dialogue/plugin.cfg"), "dialogue enabled")
-	check(now.has(w.root + "/addons/event-bus/plugin.cfg"), "event-bus enabled")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue files restored")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus files restored")
+	check_eq(_text(pg), before, "project.godot byte-identical")
+	check_eq(now, PackedStringArray(), "locked addons not enabled in memory either")
+
+
+func test_disabled_plugin_stays_disabled() -> void:
+	var w := _world("plugoff")
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	w.ak.save_project_settings = true
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "first install ok " + str(r.error))
+	var eb: String = w.root + "/addons/event-bus/plugin.cfg"
+	var dl: String = w.root + "/addons/dialogue/plugin.cfg"
+	check(_text(pg).contains(dl) and _text(pg).contains(eb), "new addons enabled on first install")
+	# The user disables dialogue.
+	_project(w, ["res://addons/user/plugin.cfg", eb])
+	var disabled := _text(pg)
+	Installer.remove_tree(w.root + "/addons/dialogue")
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg", eb]))
+	r = await w.ak.install()
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "installed dialogue 1.0.0"), "reinstall ok " + str(r.error))
+	check_eq(_text(pg), disabled, "install keeps dialogue disabled")
+	check(not now.has(dl), "not enabled in memory after install")
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg", eb]))
+	r = await w.ak.update()
+	now = PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "updated dialogue 1.0.0 -> 1.1.0"), "update ok " + str(r.error))
+	check_eq(_text(pg), disabled, "update keeps dialogue disabled")
+	check(not now.has(dl), "not enabled in memory after update")
 
 
 func test_update_download_403_keeps_install() -> void:
@@ -545,3 +611,173 @@ func test_invalid_dependency_name_from_upstream() -> void:
 		check(r.error.contains("upstream"), "%s: points at the addon's plugin.cfg, not the user's files: %s" % [bad, r.error])
 		check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons")), "%s: no folder changed" % bad)
 		check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "%s: no lock" % bad)
+
+
+func _cache_file(w: Dictionary, url: String) -> String:
+	return w.ak.cache_root.path_join(url.sha256_text() + ".zip")
+
+
+func test_corrupt_cached_zip_is_downloaded_again() -> void:
+	var w := _world("badcache")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "first install ok " + str(r.error))
+	# Without a lock nothing knows the sha256, so the cache is read blind.
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(w.root + "/addonkit.lock"))
+	Installer.remove_tree(w.root + "/addons")
+	for url in [CODELOAD + "dialogue-v1.0.0", CODELOAD + "event-bus-v0.1.0"]:
+		var path := _cache_file(w, url)
+		var good := FileAccess.get_file_as_bytes(path)
+		check(good.size() > 40, "cached zip present")
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		f.store_buffer(good.slice(0, 40))
+		f.close()
+	w.f.calls.clear()
+	r = await _install(w)
+	check(r.ok, "install succeeds over a truncated cache: " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue installed")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus installed")
+	check_eq(_count(w.f, CODELOAD + "dialogue-v1.0.0"), 1, "dialogue downloaded once more")
+	check_eq(_count(w.f, CODELOAD + "event-bus-v0.1.0"), 1, "event-bus downloaded once more")
+	# A fresh download that is still bad fails with the normal error.
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(w.root + "/addonkit.lock"))
+	Installer.remove_tree(w.root + "/addons")
+	Installer.remove_tree(w.ak.cache_root)
+	w.f.routes[CODELOAD + "dialogue-v1.0.0"] = {"status": 200, "bytes": "not a zip".to_utf8_buffer()}
+	r = await _install(w)
+	check(not r.ok and r.error.contains("cannot open archive"), "bad download still fails: " + str(r.error))
+
+
+func test_prune_drops_cache_files_not_in_lock() -> void:
+	var w := _world("prune")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var cache: String = w.ak.cache_root
+	var junk := {"deadbeef.zip": "x", "notes.txt": "keep"}
+	for n in junk:
+		var f := FileAccess.open(cache.path_join(n), FileAccess.WRITE)
+		f.store_string(junk[n])
+		f.close()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(cache.path_join("sub")))
+	var sf := FileAccess.open(cache.path_join("sub/x.zip"), FileAccess.WRITE)
+	sf.store_string("x")
+	sf.close()
+	_save_enabled()
+	var r: Dictionary = await w.ak.update()
+	_restore_enabled()
+	check(r.ok, "update ok " + str(r.error))
+	check(FileAccess.file_exists(_cache_file(w, ASSET_URL)), "locked dialogue asset kept")
+	check(FileAccess.file_exists(_cache_file(w, CODELOAD + "event-bus-v0.1.0")), "locked event-bus kept")
+	check(not FileAccess.file_exists(_cache_file(w, CODELOAD + "dialogue-v1.0.0")), "replaced dialogue zip pruned")
+	check(not FileAccess.file_exists(cache.path_join("deadbeef.zip")), "stale zip pruned")
+	check(FileAccess.file_exists(cache.path_join("notes.txt")), "non-zip kept")
+	check(FileAccess.file_exists(cache.path_join("sub/x.zip")), "no recursion")
+
+
+func test_remove_deletes_folder_with_hidden_files() -> void:
+	var w := _world("rmhidden")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	for rel in [".DS_Store", ".hidden/x.txt", ".hidden/.DS_Store"]:
+		var p: String = w.root + "/addons/dialogue/" + rel
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(p).get_base_dir())
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		f.store_string("h")
+		f.close()
+	_save_enabled()
+	var r: Dictionary = await w.ak.remove("dialogue")
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")), "dialogue folder gone")
+
+
+func _edit_lock(w: Dictionary, name: String, keys: Dictionary) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(w.root + "/addonkit.lock")
+	for k in keys:
+		cfg.set_value(name, k, keys[k])
+	cfg.save(w.root + "/addonkit.lock")
+
+
+func test_outdated_locked_prerelease_is_not_downgraded() -> void:
+	var w := _world("outdpre", ["dialogue-v2.0.0-rc.1"])
+	_manifest(w, {"dialogue": "^2.0.0-rc.1"})
+	var r: Dictionary = await _install(w)
+	check(r.ok and _lock(w).dialogue.version == "2.0.0-rc.1", "root locked at the prerelease " + str(r.error))
+	# A transitive dep locked at a prerelease the tag list has no release above.
+	_edit_lock(w, "event-bus", {"version": "0.2.0-rc.1", "tag": "event-bus-v0.2.0-rc.1"})
+	r = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "no no-op or downgrade lines")
+
+
+func test_outdated_missing_tag_is_not_downgraded() -> void:
+	var w := _world("outdmiss")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_edit_lock(w, "dialogue", {"version": "1.5.0", "tag": "dialogue-v1.5.0"})
+	_edit_lock(w, "event-bus", {"version": "0.1.5", "tag": "event-bus-v0.1.5"})
+	var r: Dictionary = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "a deleted upstream tag never suggests a downgrade")
+
+
+func test_outdated_reports_listing_failure_and_continues() -> void:
+	var w := _world("outdfail")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var cfg := ConfigFile.new()
+	cfg.load(w.root + "/addonkit.lock")
+	for k in cfg.get_section_keys("event-bus"):
+		cfg.set_value("aaa", k, cfg.get_value("event-bus", k))
+	cfg.set_value("aaa", "source", "github:acme/other")
+	cfg.save(w.root + "/addonkit.lock")
+	w.f.routes["https://api.github.com/repos/acme/other/tags?per_page=100&page=1"] = {"status": 500}
+	var r: Dictionary = await w.ak.outdated()
+	check(not r.ok, "fails overall")
+	check_eq(r.messages.size(), 2, "one line per addon: " + str(r.messages))
+	check(r.messages.size() == 2 and r.messages[0].begins_with("aaa: ") and r.messages[0].contains("500"), "names the failing addon first: " + str(r.messages))
+	check(r.messages.size() == 2 and r.messages[1] == "dialogue 1.0.0 -> 1.1.0", "keeps going: " + str(r.messages))
+	check(r.error.contains("aaa"), "error names it: " + r.error)
+
+
+func test_adopt_keeps_plugin_state() -> void:
+	var w := _world("adoptplug")
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.root + "/addons/event-bus"))
+	w.ak.save_project_settings = true
+	var before := _text(pg)
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg"]))
+	var r: Dictionary = await w.ak.add("event-bus", SRC, "^0.1.0", true)
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "adopt ok " + str(r.error))
+	check_eq(_text(pg), before, "project.godot untouched")
+	check_eq(now, PackedStringArray(["res://addons/user/plugin.cfg"]), "not enabled in memory")
+
+
+func test_update_enables_new_transitive_dep() -> void:
+	var w := _world("updnew", ["dialogue-v1.2.0", "extra-v1.0.0"])
+	var top := "kit-dialogue-v1.2.0/"
+	w.f.routes[CODELOAD + "dialogue-v1.2.0"] = {"status": 200, "bytes": _zip(w.root + "_src/d12.zip", {
+		top + "addons/dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS + "extra={\"source\": \"github:acme/kit\", \"version\": \"^1.0.0\"}\n"),
+		top + "addons/dialogue/version.txt": "1.2.0",
+		})}
+	w.f.routes[CODELOAD + "extra-v1.0.0"] = {"status": 200, "bytes": _zip(w.root + "_src/x.zip", {
+		"kit-extra-v1.0.0/addons/extra/plugin.cfg": _plugin("extra", ""),
+		})}
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	w.ak.save_project_settings = true
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var eb: String = w.root + "/addons/event-bus/plugin.cfg"
+	_project(w, ["res://addons/user/plugin.cfg", eb])
+	_save_enabled()
+	var r: Dictionary = await w.ak.update()
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "installed extra 1.0.0"), "update ok " + str(r.messages) + str(r.error))
+	var after := _text(pg)
+	check(after.contains(w.root + "/addons/extra/plugin.cfg"), "new transitive dep enabled")
+	check(not after.contains(w.root + "/addons/dialogue/plugin.cfg"), "disabled dialogue stays disabled")
+	check(after.contains(eb), "event-bus kept")

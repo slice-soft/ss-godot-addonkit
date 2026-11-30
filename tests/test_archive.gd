@@ -114,3 +114,29 @@ func test_extract_rejects_zip_slip() -> void:
 func test_sha256_known() -> void:
 	check_eq(Archive.sha256_bytes("abc".to_utf8_buffer()),
 		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc")
+
+
+func test_mac_metadata_ignored() -> void:
+	var d := tmp_dir("arc_mac")
+	var z := _zip(d, {
+		"foo/plugin.cfg": "c",
+		"foo/x.gd": "x",
+		"foo/.DS_Store": "ds",
+		"foo/._x.gd": "apple",
+		".DS_Store": "ds",
+		"__MACOSX/foo/._plugin.cfg": "apple",
+		"__MACOSX/foo/plugin.cfg": "fake",
+	})
+	var r := Archive.locate(z, "bar", "")
+	check(r.ok, "single top folder despite mac metadata: " + str(r.error))
+	check_eq(r.prefix, "foo/", "prefix")
+	check_eq(r.plugin_cfg_text, "c", "real plugin.cfg")
+	var ex := Archive.extract(z, "foo/", d + "/out")
+	check(ex.ok, "extract ok")
+	check_eq(ex.files, 2, "only real files extracted")
+	check(not FileAccess.file_exists(d + "/out/.DS_Store"), ".DS_Store not extracted")
+	check(not FileAccess.file_exists(d + "/out/._x.gd"), "AppleDouble not extracted")
+	var whole := Archive.extract(z, "", d + "/out_all")
+	check(whole.ok, "whole extract ok")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(d + "/out_all/__MACOSX")), "__MACOSX not extracted")
+	check(not FileAccess.file_exists(d + "/out_all/.DS_Store"), "root .DS_Store not extracted")

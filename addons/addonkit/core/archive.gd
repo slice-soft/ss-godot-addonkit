@@ -13,6 +13,27 @@ static func _fail(msg: String) -> Dictionary:
 	return {"ok": false, "prefix": "", "plugin_cfg_text": "", "error": msg}
 
 
+## True for macOS archive metadata: anything under __MACOSX/, .DS_Store files
+## and AppleDouble "._*" files. They are never located or extracted.
+## Note: every entry whose last segment starts with "._" is treated as an
+## AppleDouble file (resource fork / extended attributes written by macOS
+## Archive Utility), so a real file named like that is never installed.
+static func is_mac_metadata(entry: String) -> bool:
+	if entry.begins_with("__MACOSX/"):
+		return true
+	var last := entry.trim_suffix("/").get_file()
+	return last == ".DS_Store" or last.begins_with("._")
+
+
+## The zip's entries without macOS metadata.
+static func _entries(zr: ZIPReader) -> PackedStringArray:
+	var out := PackedStringArray()
+	for e in zr.get_files():
+		if not is_mac_metadata(e):
+			out.append(e)
+	return out
+
+
 static func _top_folder(entries: PackedStringArray) -> String:
 	var top := ""
 	for e in entries:
@@ -27,11 +48,20 @@ static func _top_folder(entries: PackedStringArray) -> String:
 	return top
 
 
+## True when the file at zip_path opens as a zip archive.
+static func opens(zip_path: String) -> bool:
+	var zr := ZIPReader.new()
+	if zr.open(zip_path) != OK:
+		return false
+	zr.close()
+	return true
+
+
 static func locate(zip_path: String, name: String, path_hint: String) -> Dictionary:
 	var zr := ZIPReader.new()
 	if zr.open(zip_path) != OK:
 		return _fail("%s: cannot open archive %s. Re-run the install; the download may be corrupt." % [name, zip_path])
-	var entries := zr.get_files()
+	var entries := _entries(zr)
 	var candidates: Array[String] = []
 	for e in entries:
 		if e == "plugin.cfg":
@@ -91,7 +121,7 @@ static func extract(zip_path: String, prefix: String, dest_dir: String) -> Dicti
 	if zr.open(zip_path) != OK:
 		return {"ok": false, "files": 0, "error": "cannot open archive %s" % zip_path}
 	var todo: Array[String] = []
-	for e in zr.get_files():
+	for e in _entries(zr):
 		if e.ends_with("/") or not e.begins_with(prefix):
 			continue
 		var rel := e.substr(prefix.length())

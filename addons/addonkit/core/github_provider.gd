@@ -66,9 +66,11 @@ func cache_path(url: String) -> String:
 
 
 ## Returns {ok, status, bytes, path, error}. `path` is the cached zip on disk.
-## A disk-cache hit whose sha256 differs from `expected_sha` (when given) is
-## dropped and downloaded again, so a stale cache can never fail a verify on
-## its own. Never downloads the same url twice for one provider.
+## A disk-cache hit whose sha256 differs from `expected_sha` (when given), or
+## that does not open as a zip (truncated or corrupt), is evicted and
+## downloaded again, so a bad cache can never fail a command on its own. A
+## fresh download is returned as is (a bad one fails later with the normal
+## error). Never downloads the same url twice for one provider.
 func bytes_for(url: String, expected_sha: String = "") -> Dictionary:
 	var path := cache_path(url)
 	if _bytes.has(url):
@@ -76,10 +78,11 @@ func bytes_for(url: String, expected_sha: String = "") -> Dictionary:
 			return _ok(_bytes[url], path)
 	elif FileAccess.file_exists(path):
 		var cached := FileAccess.get_file_as_bytes(path)
-		if _matches(cached, expected_sha):
+		if _matches(cached, expected_sha) and Archive.opens(path):
 			_bytes[url] = cached
 			_from_disk[url] = true
 			return _ok(cached, path)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	var res: Dictionary = await _fetcher.get_bytes(url)
 	if not res.ok:
 		return {"ok": false, "status": res.get("status", 0), "bytes": PackedByteArray(), "path": "", "error": res.error}
@@ -106,3 +109,19 @@ static func _matches(bytes: PackedByteArray, expected_sha: String) -> bool:
 
 func _ok(bytes: PackedByteArray, path: String) -> Dictionary:
 	return {"ok": true, "status": 200, "bytes": bytes, "path": path, "error": ""}
+
+
+## Deletes the *.zip files directly in the cache folder whose name belongs to
+## none of `keep_urls`. Never recurses and never touches symlinks or other
+## files. Best effort: failures are ignored.
+func prune(keep_urls: Array) -> void:
+	var keep := {}
+	for url in keep_urls:
+		keep[cache_path(str(url)).get_file()] = true
+	var da := DirAccess.open(ProjectSettings.globalize_path(_cache_root))
+	if da == null:
+		return
+	for f in da.get_files():
+		if not f.ends_with(".zip") or keep.has(f) or da.is_link(f):
+			continue
+		da.remove(f)

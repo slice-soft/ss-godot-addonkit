@@ -9,8 +9,12 @@ extends RefCounted
 ##   3. phase 1: download + verify everything to install; any failure aborts
 ##      before a folder changes
 ##   4. phase 2: swap each addon into place, then write the lock, remove
-##      orphans, then enable the plugins installed in this run and drop the
-##      removed ones from editor_plugins/enabled (only that line of project.godot)
+##      orphans, then enable the plugins of addons new to the lock in this run
+##      (not an adopted folder) and drop the removed ones from
+##      editor_plugins/enabled (only that line of project.godot). Addons
+##      already in the lock (reinstalled or updated) and an adopted folder keep
+##      whatever enabled state project.godot has.
+##   5. after success, cached zips of urls no longer in the lock are pruned
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Semver = preload("res://addons/addonkit/core/semver.gd")
@@ -150,22 +154,70 @@ func why(name: String) -> Dictionary:
 	return {"ok": true, "messages": LockPlan.why_paths(st.lock, name), "error": ""}
 
 
+## Reads only tag lists (no archive downloads). For each locked addon:
+## "name current -> wanted", wanted being the highest version its manifest
+## range allows (latest for a transitive dependency), plus
+## "(latest X, outside range R)" when a newer version exists beyond the range.
+## Never suggests a version below the locked one (a locked prerelease, or a
+## tag deleted upstream). An addon whose tags cannot be listed gets a
+## "name: error" line; the others are still reported and ok is false.
 func outdated() -> Dictionary:
 	var st := _load()
 	if not st.ok:
 		return _fail(st.error)
-	var res: Dictionary = await Resolver.new().resolve(st.manifest, _provider(), "latest")
-	if not res.ok:
-		return _fail(res.error)
+	var provider = _provider()
+	var any := Semver.parse_range("*")
 	var msgs := PackedStringArray()
+	var failed := PackedStringArray()
 	for name in _sorted(st.lock):
-		if res.picks.has(name):
-			var latest := Semver.to_str(res.picks[name].version)
-			if latest != st.lock[name].version:
-				msgs.append("%s %s -> %s" % [name, st.lock[name].version, latest])
+		var e: Dictionary = st.lock[name]
+		var spec: Dictionary = st.manifest[name] if st.manifest.has(name) else _transitive_spec(e)
+		var listed: Dictionary = await provider.versions(name, spec)
+		if not listed.get("ok", false):
+			var err := str(listed.get("error", "could not list versions"))
+			msgs.append(err if err.begins_with(name + ": ") else "%s: %s" % [name, err])
+			failed.append(name)
+			continue
+		var available: Array = listed.get("versions", [])
+		var current := Semver.parse(e.version)
+		var range_s := ""
+		var top := Resolver.highest(available, [any])
+		var wanted: Dictionary = top.get("version", {})
+		if st.manifest.has(name):
+			range_s = str(spec.get("version", "*"))
+			wanted = Resolver.highest(available, [Semver.parse_range(range_s)]).get("version", {})
+		if not _newer(wanted, current):
+			wanted = current
+		var latest: Dictionary = top.get("version", {})
+		if not _newer(latest, wanted):
+			latest = wanted
+		if not _newer(wanted, current) and not _newer(latest, current):
+			continue
+		var line := "%s %s -> %s" % [name, e.version, Semver.to_str(wanted)]
+		if _newer(latest, wanted):
+			line += " (latest %s, outside range %s)" % [Semver.to_str(latest), range_s]
+		msgs.append(line)
+	if not failed.is_empty():
+		return _fail("could not list versions for %s; check the source and network, then re-run `outdated`." % ", ".join(failed), msgs)
 	if msgs.is_empty():
 		msgs.append("all addons are up to date")
 	return {"ok": true, "messages": msgs, "error": ""}
+
+
+## True when a and b are parsed versions and a > b.
+static func _newer(a: Dictionary, b: Dictionary) -> bool:
+	return a.get("ok", false) and b.get("ok", false) and Semver.compare(a, b) > 0
+
+
+## The spec a transitive lock entry was resolved with, as far as the lock
+## records it: its source, and the tag prefix its locked tag implies.
+static func _transitive_spec(e: Dictionary) -> Dictionary:
+	var spec := {"source": e.source}
+	var tag: String = e.tag
+	var version: String = e.version
+	if tag.ends_with(version) and tag.length() > version.length():
+		spec["tag_prefix"] = tag.substr(0, tag.length() - version.length())
+	return spec
 
 
 # --- shared flow ------------------------------------------------------------
@@ -263,10 +315,12 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			entry.path = old[name].path
 			msgs.append("%s %s up to date" % [name, t.version])
 		new_lock[name] = entry
+	var wrote_lock := false
 	if not frozen and (st.lock_exists or not new_lock.is_empty()):
 		var err := ConfigIO.write_lock(lock_path, new_lock)
 		if err != OK:
 			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
+		wrote_lock = true
 	var removed := PackedStringArray()
 	for name in _sorted(old):
 		if target.has(name):
@@ -275,10 +329,23 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		removed.append(name)
 		msgs.append("removed %s" % name)
-	if not todo.is_empty() or not removed.is_empty():
-		var p := Installer.update_plugin_list(PackedStringArray(todo), removed, addons_root, project_file if save_project_settings else "")
+	# Only addons new to the lock whose folder did not exist before are enabled.
+	# Addons the lock already managed, and an adopted folder, keep whatever
+	# state project.godot gives them (the user may have disabled them, or a
+	# fresh clone already lists them).
+	var enable := PackedStringArray()
+	for name in todo:
+		if not old.has(name) and name != adopt_name:
+			enable.append(name)
+	if not enable.is_empty() or not removed.is_empty():
+		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
 		if not p.ok:
 			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
+	if wrote_lock:
+		var keep: Array = []
+		for name in new_lock:
+			keep.append(new_lock[name].url)
+		provider.prune(keep)
 	return {"ok": true, "messages": msgs, "error": ""}
 
 

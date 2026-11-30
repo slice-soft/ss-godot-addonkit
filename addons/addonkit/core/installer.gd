@@ -35,7 +35,17 @@ static func valid_name(name: String) -> bool:
 	return name.is_valid_filename()
 
 
-## Recursive delete of a folder (absolute or virtual path). OK if absent.
+## The DirAccess for an absolute folder, listing hidden entries too (dotfiles
+## such as .DS_Store), or null when it cannot be opened.
+static func _open_dir(p: String) -> DirAccess:
+	var da := DirAccess.open(p)
+	if da != null:
+		da.include_hidden = true
+	return da
+
+
+## Recursive delete of a folder (absolute or virtual path), hidden entries
+## included. A symlink is removed itself, never followed. OK if absent.
 static func remove_tree(path: String) -> int:
 	var p := _abs(path)
 	if not DirAccess.dir_exists_absolute(p):
@@ -43,26 +53,39 @@ static func remove_tree(path: String) -> int:
 	var parent := DirAccess.open(p.get_base_dir())
 	if parent != null and parent.is_link(p):
 		return DirAccess.remove_absolute(p)
-	for d in DirAccess.get_directories_at(p):
+	var da := _open_dir(p)
+	if da == null:
+		return DirAccess.get_open_error()
+	for d in da.get_directories():
 		var e := remove_tree(p.path_join(d))
 		if e != OK:
 			return e
-	for f in DirAccess.get_files_at(p):
+	for f in da.get_files():
 		var e := DirAccess.remove_absolute(p.path_join(f))
 		if e != OK:
 			return e
 	return DirAccess.remove_absolute(p)
 
 
+## Copies a folder tree, hidden entries included. Symlinks (to files or
+## folders) are skipped, not copied and never followed, so a copy can never
+## reach outside `from`. Only used by _move's cross-filesystem fallback.
 static func _copy_tree(from: String, to: String) -> int:
 	var e := DirAccess.make_dir_recursive_absolute(to)
 	if e != OK:
 		return e
-	for d in DirAccess.get_directories_at(from):
+	var da := _open_dir(from)
+	if da == null:
+		return DirAccess.get_open_error()
+	for d in da.get_directories():
+		if da.is_link(from.path_join(d)):
+			continue
 		e = _copy_tree(from.path_join(d), to.path_join(d))
 		if e != OK:
 			return e
-	for f in DirAccess.get_files_at(from):
+	for f in da.get_files():
+		if da.is_link(from.path_join(f)):
+			continue
 		var data := FileAccess.get_file_as_bytes(from.path_join(f))
 		var out := FileAccess.open(to.path_join(f), FileAccess.WRITE)
 		if out == null:

@@ -209,8 +209,14 @@ func _pick(name: String, spec: Dictionary, reqs: Array, provider, mode: String) 
 	return {"ok": true, "version": best.version, "tag": best.tag, "error": ""}
 
 
+## The highest entry of `available` ({version, tag}) that satisfies every
+## range, by the same rules resolution uses; {} when none does.
+static func highest(available: Array, ranges: Array) -> Dictionary:
+	return _best(available, ranges, true, {})
+
+
 ## Highest (latest) or lowest at/above floor_v (min) entry satisfying all ranges.
-func _best(available: Array, ranges: Array, latest: bool, floor_v: Dictionary) -> Dictionary:
+static func _best(available: Array, ranges: Array, latest: bool, floor_v: Dictionary) -> Dictionary:
 	var best: Dictionary = {}
 	for entry in available:
 		if not _satisfies_all(entry.version, ranges):
@@ -224,7 +230,7 @@ func _best(available: Array, ranges: Array, latest: bool, floor_v: Dictionary) -
 	return best
 
 
-func _satisfies_all(v: Dictionary, ranges: Array) -> bool:
+static func _satisfies_all(v: Dictionary, ranges: Array) -> bool:
 	for r in ranges:
 		if not Semver.satisfies(v, r):
 			return false

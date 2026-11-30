@@ -38,8 +38,10 @@ godot --headless -s res://addons/addonkit/cli.gd -- <command>
 | `update [name]` | Move one addon, or all, to the newest version their ranges allow. |
 | `remove <name>` | Remove an addon and any dependencies nothing else needs. |
 | `why <name>` | Show what requires an addon. |
-| `outdated` | List addons with a newer version available. |
+| `outdated` | List locked addons with a newer version: `name current -> wanted` (highest version the range allows), plus `(latest X, outside range R)` when a newer one is out of range. Reads GitHub tags only; downloads nothing. |
 | `help` | Print usage. |
+
+Plugins: addonkit enables the editor plugin of an addon the first time it enters `addonkit.lock` (for example after `add`, or a new dependency). Addons already in the lock, and a folder taken over with `--adopt`, keep whatever enabled state `project.godot` has when they are (re)installed or updated, so a plugin you disabled stays disabled and a fresh clone's `project.godot` is left as committed. Removed addons are dropped from the enabled list. Only the `enabled=` line of `[editor_plugins]` is ever edited.
 
 Exit code is 0 on success and 1 on any error; errors go to stderr as `addonkit: error: ...`.
 
@@ -50,6 +52,10 @@ Exit code is 0 on success and 1 on any error; errors go to stderr as `addonkit: 
 ```
 godot --headless -s res://addons/addonkit/cli.gd -- install --frozen
 ```
+
+## Download cache
+
+Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project user data folder, keyed by the project name), so each version is downloaded once. A cached zip that is corrupt is downloaded again. After every `install`, `add`, `update` or `remove` that writes the lock, the cache is pruned to the archives `addonkit.lock` references. `outdated` only reads GitHub tag lists and downloads nothing.
 
 ## GitHub token
 
