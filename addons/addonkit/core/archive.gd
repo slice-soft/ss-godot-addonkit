@@ -101,12 +101,20 @@ static func extract(zip_path: String, prefix: String, dest_dir: String) -> Dicti
 		todo.append(e)
 	for e in todo:
 		var target := dest_dir.path_join(e.substr(prefix.length()))
-		DirAccess.make_dir_recursive_absolute(target.get_base_dir())
+		var dir_err := DirAccess.make_dir_recursive_absolute(target.get_base_dir())
+		if dir_err != OK:
+			zr.close()
+			return {"ok": false, "files": 0, "error": "cannot write %s (cannot create folder, error %d)" % [target, dir_err]}
 		var f := FileAccess.open(target, FileAccess.WRITE)
 		if f == null:
 			zr.close()
-			return {"ok": false, "files": 0, "error": "cannot write %s" % target}
-		f.store_buffer(zr.read_file(e))
+			return {"ok": false, "files": 0, "error": "cannot write %s (open error %d)" % [target, FileAccess.get_open_error()]}
+		var data := zr.read_file(e)
+		f.store_buffer(data)
+		var write_err := f.get_error()
 		f.close()
+		if write_err != OK:
+			zr.close()
+			return {"ok": false, "files": 0, "error": "cannot write %s (write failed)" % target}
 	zr.close()
 	return {"ok": true, "files": todo.size(), "error": ""}
