@@ -182,9 +182,12 @@ static func update_plugin_list(enable: PackedStringArray, disable: PackedStringA
 	var want := _edit_list(cur, enable, disable, addons_root)
 	if want == cur:
 		return {"ok": true, "error": ""}
-	var out := _splice_enabled(text, want)
-	if not _only_enabled_changed(before, out, want):
-		return {"ok": false, "error": "cannot safely edit the plugin list in %s; it was not changed" % project_file}
+	var sp := _splice_enabled(text, want)
+	if not sp.ok:
+		return {"ok": false, "error": "cannot safely edit the plugin list in %s (%s); it was not changed. Enable or disable the plugins in Project Settings > Plugins." % [project_file, sp.error]}
+	var out: String = sp.text
+	if not _only_enabled_changed(text, out, sp, want):
+		return {"ok": false, "error": "cannot safely edit the plugin list in %s; it was not changed. Enable or disable the plugins in Project Settings > Plugins." % project_file}
 	var f := FileAccess.open(project_file, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "error": "cannot write %s (%s)" % [project_file, error_string(FileAccess.get_open_error())]}
@@ -212,52 +215,108 @@ static func _edit_list(list: PackedStringArray, enable: PackedStringArray, disab
 
 
 ## Replaces (or adds) the `enabled=` line of [editor_plugins], leaving every
-## other line as it was.
-static func _splice_enabled(text: String, list: PackedStringArray) -> String:
+## other line as it was and keeping the file's line ending. Returns
+## {ok, text, error, mode: "replace"|"insert"|"append", index}.
+static func _splice_enabled(text: String, list: PackedStringArray) -> Dictionary:
+	var cr := "\r" if text.contains("\r\n") else ""
 	var line := "enabled=" + var_to_str(list)
 	var lines := text.split("\n")
 	var header := -1
 	for i in lines.size():
-		if lines[i].strip_edges() == "[editor_plugins]":
+		if _strip_comment(lines[i]) == "[editor_plugins]":
 			header = i
 			break
 	if header == -1:
 		var base := text
 		if base != "" and not base.ends_with("\n"):
-			base += "\n"
-		return base + "\n[editor_plugins]\n\n" + line + "\n"
+			base += cr + "\n"
+		var eol := cr + "\n"
+		return {"ok": true, "text": base + eol + "[editor_plugins]" + eol + eol + line + eol, "error": "", "mode": "append", "index": base.length()}
 	var i := header + 1
-	while i < lines.size() and not lines[i].strip_edges().begins_with("["):
-		var key := lines[i].get_slice("=", 0).strip_edges()
-		if lines[i].contains("=") and key == "enabled":
-			lines[i] = line
-			return "\n".join(lines)
+	while i < lines.size() and not _strip_comment(lines[i]).begins_with("["):
+		var eq := lines[i].find("=")
+		if eq > 0 and lines[i].substr(0, eq).strip_edges() == "enabled":
+			if not _complete_value(lines[i].substr(eq + 1)):
+				return {"ok": false, "text": "", "error": "its enabled= value spans several lines", "mode": "", "index": -1}
+			lines[i] = line + ("\r" if lines[i].ends_with("\r") else "")
+			return {"ok": true, "text": "\n".join(lines), "error": "", "mode": "replace", "index": i}
 		i += 1
 	var at := header + 1
 	if at < lines.size() and lines[at].strip_edges() == "":
 		at += 1
-	lines.insert(at, line)
-	return "\n".join(lines)
+	lines.insert(at, line + cr)
+	return {"ok": true, "text": "\n".join(lines), "error": "", "mode": "insert", "index": at}
 
 
-## True when `text` parses to the same sections and values as `before`, except
-## editor_plugins/enabled, which must equal `want`.
-static func _only_enabled_changed(before: ConfigFile, text: String, want: PackedStringArray) -> bool:
-	var after := ConfigFile.new()
-	if after.parse(text) != OK:
+## The line without a trailing `;` comment and surrounding whitespace (a `;`
+## inside quotes is kept).
+static func _strip_comment(line: String) -> String:
+	var in_str := false
+	var esc := false
+	for i in line.length():
+		var c := line[i]
+		if esc:
+			esc = false
+		elif c == "\\":
+			esc = in_str
+		elif c == "\"":
+			in_str = not in_str
+		elif c == ";" and not in_str:
+			return line.substr(0, i).strip_edges()
+	return line.strip_edges()
+
+
+## True when `rhs` is a complete value on its own: brackets balanced and no
+## string left open (stops at a `;` comment outside quotes).
+static func _complete_value(rhs: String) -> bool:
+	var v := _strip_comment(rhs)
+	if v == "":
 		return false
-	if PackedStringArray(after.get_value("editor_plugins", "enabled", PackedStringArray())) != want:
+	var depth := 0
+	var in_str := false
+	var esc := false
+	for i in v.length():
+		var c := v[i]
+		if esc:
+			esc = false
+		elif in_str:
+			if c == "\\":
+				esc = true
+			elif c == "\"":
+				in_str = false
+		elif c == "\"":
+			in_str = true
+		elif c in ["(", "[", "{"]:
+			depth += 1
+		elif c in [")", "]", "}"]:
+			depth -= 1
+			if depth < 0:
+				return false
+	return depth == 0 and not in_str
+
+
+## Text-level check: apart from the one replaced or inserted `enabled=` line
+## (or the appended [editor_plugins] section) every line of `before` is
+## byte-identical in `after`; `after` parses and its enabled list is `want`.
+static func _only_enabled_changed(before: String, after: String, sp: Dictionary, want: PackedStringArray) -> bool:
+	match sp.mode:
+		"append":
+			if not after.begins_with(before):
+				return false
+		"replace", "insert":
+			var a := before.split("\n")
+			var b := after.split("\n")
+			var idx: int = sp.index
+			if not b[idx].strip_edges().begins_with("enabled="):
+				return false
+			b.remove_at(idx)
+			if sp.mode == "replace":
+				a.remove_at(idx)
+			if a != b:
+				return false
+		_:
+			return false
+	var cfg := ConfigFile.new()
+	if cfg.parse(after) != OK:
 		return false
-	for cfg in [before, after]:
-		var other: ConfigFile = after if cfg == before else before
-		for sec in cfg.get_sections():
-			for key in cfg.get_section_keys(sec):
-				if sec == "editor_plugins" and key == "enabled":
-					continue
-				if not other.has_section_key(sec, key):
-					return false
-				var a = cfg.get_value(sec, key)
-				var b = other.get_value(sec, key)
-				if typeof(a) != typeof(b) or a != b:
-					return false
-	return true
+	return PackedStringArray(cfg.get_value("editor_plugins", "enabled", PackedStringArray())) == want

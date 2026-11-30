@@ -297,3 +297,67 @@ func test_remove_tree_does_not_follow_symlink() -> void:
 	check_eq(Installer.remove_tree(dir + "/link"), OK, "remove link")
 	check(FileAccess.file_exists(dir + "/target/t.gd"), "target intact")
 	check(not DirAccess.dir_exists_absolute(link), "link removed")
+
+
+const INPUT_SECTION := """
+[input]
+
+; jump on space
+jump={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,"keycode":0,"physical_keycode":32,"key_label":0,"unicode":32,"location":0,"echo":false,"script":null)
+]
+}
+"""
+
+
+func test_plugin_list_with_input_map() -> void:
+	var w := _plugins_world("plug_input")
+	var original = ProjectSettings.get_setting(ENABLED) if ProjectSettings.has_setting(ENABLED) else null
+	var before := PROJECT_HEAD + INPUT_SECTION + "\n[editor_plugins]\n\n%s\n" % _plugins_line([USER_CFG]) + PROJECT_TAIL
+	_write_text(w.project, before)
+	var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(), w.root, w.project)
+	check(r.ok, "input map project ok: " + str(r.error))
+	var expected := before.replace(_plugins_line([USER_CFG]), _plugins_line([USER_CFG, w.root + "/foo/plugin.cfg"]))
+	check_eq(FileAccess.get_file_as_string(w.project), expected, "every other line byte-identical")
+	ProjectSettings.set_setting(ENABLED, original)
+
+
+func test_plugin_list_multiline_enabled_refused() -> void:
+	var w := _plugins_world("plug_multi")
+	var original = ProjectSettings.get_setting(ENABLED) if ProjectSettings.has_setting(ENABLED) else null
+	var before := PROJECT_HEAD + "\n[editor_plugins]\n\nenabled=PackedStringArray(\"%s\",\n\"res://addons/other/plugin.cfg\")\n" % USER_CFG + PROJECT_TAIL
+	_write_text(w.project, before)
+	var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(), w.root, w.project)
+	check(not r.ok, "multi-line enabled refused")
+	check(String(r.error).contains(w.project), "error names the file: " + str(r.error))
+	check_eq(FileAccess.get_file_as_string(w.project), before, "file unchanged")
+	ProjectSettings.set_setting(ENABLED, original)
+
+
+func test_plugin_list_header_with_comment() -> void:
+	var w := _plugins_world("plug_hdrc")
+	var original = ProjectSettings.get_setting(ENABLED) if ProjectSettings.has_setting(ENABLED) else null
+	var before := PROJECT_HEAD + "\n[editor_plugins] ; mine\n\n%s\n" % _plugins_line([USER_CFG]) + PROJECT_TAIL
+	_write_text(w.project, before)
+	var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(), w.root, w.project)
+	check(r.ok, "ok " + str(r.error))
+	var after := FileAccess.get_file_as_string(w.project)
+	check_eq(after.count("[editor_plugins]"), 1, "no duplicate section")
+	check_eq(after, before.replace(_plugins_line([USER_CFG]), _plugins_line([USER_CFG, w.root + "/foo/plugin.cfg"])), "enabled line replaced in place")
+	ProjectSettings.set_setting(ENABLED, original)
+
+
+func test_plugin_list_keeps_crlf() -> void:
+	var original = ProjectSettings.get_setting(ENABLED) if ProjectSettings.has_setting(ENABLED) else null
+	var foo := "/foo/plugin.cfg"
+	for with_section in [true, false]:
+		var w := _plugins_world("plug_crlf")
+		var lf := PROJECT_HEAD + ("\n[editor_plugins]\n\n%s\n" % _plugins_line([USER_CFG]) if with_section else "") + PROJECT_TAIL
+		_write_text(w.project, lf.replace("\n", "\r\n"))
+		var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(), w.root, w.project)
+		check(r.ok, "crlf ok " + str(r.error))
+		var after := FileAccess.get_file_as_string(w.project)
+		check_eq(after.replace("\r\n", "").count("\n"), 0, "every line still CRLF (section existed: %s)" % with_section)
+		check(after.contains(w.root + foo), "foo enabled")
+	ProjectSettings.set_setting(ENABLED, original)
