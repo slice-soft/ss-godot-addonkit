@@ -33,8 +33,9 @@ func test_install_gameforge_dialogue() -> void:
 	var proj := OS.get_cache_dir().path_join("addonkit-live-project")
 	_remove_recursive(proj)
 	DirAccess.make_dir_recursive_absolute(proj)
+	var project_text := "; Engine configuration file.\n; keep this comment\nconfig_version=5\n\n[application]\n\nconfig/name=\"addonkit-live\"\nconfig/features=PackedStringArray(\"4.3\")\n"
 	var pg := FileAccess.open(proj.path_join("project.godot"), FileAccess.WRITE)
-	pg.store_string("config_version=5\n\n[application]\n\nconfig/name=\"addonkit-live\"\n")
+	pg.store_string(project_text)
 	pg.close()
 	var mf := FileAccess.open(proj.path_join("addonkit.cfg"), FileAccess.WRITE)
 	mf.store_string(MANIFEST)
@@ -54,4 +55,12 @@ func test_install_gameforge_dialogue() -> void:
 	check_eq(lock.get_value(sec, "version", ""), "1.4.0", "locked version")
 	check_eq(lock.get_value(sec, "tag", ""), "ss-gameforge-dialogue-v1.4.0", "locked tag")
 	check(str(lock.get_value(sec, "url", "")).ends_with("ss-gameforge-dialogue-v1.4.0.zip"), "locked url ends with tag zip")
+
+	var after := FileAccess.get_file_as_string(proj.path_join("project.godot"))
+	print("--- project.godot after install ---\n", after, "--- end ---")
+	check(after.begins_with(project_text), "project.godot kept byte for byte (comments, config/features 4.3)")
+	var pcfg := ConfigFile.new()
+	check_eq(pcfg.parse(after), OK, "project.godot parses")
+	check_eq(pcfg.get_value("application", "config/features", PackedStringArray()), PackedStringArray(["4.3"]), "config/features unchanged")
+	check_eq(PackedStringArray(pcfg.get_value("editor_plugins", "enabled", PackedStringArray())), PackedStringArray(["res://addons/ss-gameforge-dialogue/plugin.cfg"]), "plugin enabled")
 	_remove_recursive(proj)
