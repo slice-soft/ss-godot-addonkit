@@ -4,7 +4,8 @@ const Semver = preload("res://addons/addonkit/core/semver.gd")
 const Resolver = preload("res://addons/addonkit/core/resolver.gd")
 
 
-## In-memory provider. graph: name -> {version_string: deps_dict}.
+## In-memory provider. graph: name -> {version_string: deps_dict}; a key
+## "<source>#<name>" overrides that name for that source only.
 ## Tags are "v<version>". versions_calls / deps_calls count fetches.
 class FakeProvider:
 	extends RefCounted
@@ -17,20 +18,23 @@ class FakeProvider:
 	func _init(g: Dictionary) -> void:
 		graph = g
 
-	func versions(name: String, _spec: Dictionary) -> Dictionary:
+	func _repo(name: String, spec: Dictionary) -> Dictionary:
+		return graph.get(String(spec.get("source", "")) + "#" + name, graph.get(name, {}))
+
+	func versions(name: String, spec: Dictionary) -> Dictionary:
 		versions_calls += 1
 		if fail_versions.has(name):
 			return {"ok": false, "versions": [], "error": fail_versions[name]}
 		var out: Array = []
-		for v in graph.get(name, {}).keys():
+		for v in _repo(name, spec).keys():
 			out.append({"version": Semver.parse(v), "tag": "v" + v})
 		out.sort_custom(func(a, b): return Semver.compare(a.version, b.version) < 0)
 		return {"ok": true, "versions": out, "error": ""}
 
-	func deps_of(name: String, _spec: Dictionary, tag: String) -> Dictionary:
+	func deps_of(name: String, spec: Dictionary, tag: String) -> Dictionary:
 		deps_calls += 1
 		var v := tag.substr(1)
-		return {"ok": true, "deps": graph.get(name, {}).get(v, {}), "error": ""}
+		return {"ok": true, "deps": _repo(name, spec).get(v, {}), "error": ""}
 
 
 func _spec(name: String, range_s: String) -> Dictionary:
@@ -119,6 +123,7 @@ func test_source_mismatch_errors() -> void:
 	check(not res.ok, "mismatch fails")
 	for needle in ["b", "<root>", "a", "github:o/b", "github:other/b"]:
 		check(res.error.contains(needle), "error mentions " + needle)
+	check_eq(res.error, "b: conflicting sources: github:o/b (from <root>) and github:other/b (from a); make both point at the same repository", "exact message")
 
 
 func test_retraction() -> void:
@@ -166,3 +171,47 @@ func test_default_range_and_three_way_conflict() -> void:
 	root = {"x": _spec("x", "^1.0.0"), "a": _spec("a", "*"), "b": _spec("b", "*")}
 	res = await Resolver.new().resolve(root, p)
 	check_eq(res.error, "x: no version satisfies ^1.0.0 (from <root>) and ^2.0.0 (from a) and ^3.0.0 (from b)", "three-way")
+
+
+func test_cache_keyed_by_source() -> void:
+	var p := FakeProvider.new({
+		"a": {
+			"1.0.0": {"x": {"source": "github:old/x", "version": "^1.0.0"}},
+			"1.1.0": {"x": {"source": "github:new/x", "version": "^2.0.0"}},
+		},
+		"b": {"1.0.0": {"a": _spec("a", "^1.1.0")}},
+		"github:old/x#x": {"1.0.0": {}, "2.0.0": {}},
+		"github:new/x#x": {"2.5.0": {}},
+	})
+	var root := {"a": _spec("a", "^1.0.0"), "b": _spec("b", "^1.0.0")}
+	var res: Dictionary = await Resolver.new().resolve(root, p)
+	check(res.ok, "ok")
+	check_eq(_ver(res, "a"), "1.1.0", "a bumped")
+	check_eq(_ver(res, "x"), "2.5.0", "x from NEW's list")
+	check_eq(res.picks.x.tag, "v2.5.0", "x tag from NEW")
+	check_eq(res.picks.x.spec.source, "github:new/x", "x spec from NEW")
+
+
+func test_oscillating_graph_converges() -> void:
+	var p := FakeProvider.new({
+		"a": {"1.0.0": {"b": _spec("b", "^1.5.0")}, "1.1.0": {}},
+		"b": {"1.0.0": {}, "1.5.0": {"a": _spec("a", "^1.1.0")}},
+	})
+	var root := {"a": _spec("a", "^1.0.0"), "b": _spec("b", "^1.0.0")}
+	var res: Dictionary = await Resolver.new().resolve(root, p)
+	check(res.ok, "ok: " + res.error)
+	check_eq(_ver(res, "a"), "1.1.0", "a = 1.1.0")
+	check_eq(_ver(res, "b"), "1.5.0", "b = 1.5.0")
+	check_eq(res.picks.a.requested_by, ["<root>", "b"], "a requested_by live")
+	check_eq(res.picks.b.requested_by, ["<root>"], "b requested_by live (a@1.0.0 retracted)")
+
+
+func test_requested_by_root_first() -> void:
+	var p := FakeProvider.new({
+		"3d": {"1.0.0": {"x": _spec("x", "*")}},
+		"m": {"1.0.0": {"x": _spec("x", "*")}},
+		"x": {"1.0.0": {}},
+	})
+	var root := {"m": _spec("m", "*"), "3d": _spec("3d", "*"), "x": _spec("x", "*")}
+	var res: Dictionary = await Resolver.new().resolve(root, p)
+	check_eq(res.picks.x.requested_by, ["<root>", "3d", "m"], "<root> first, then by name")
