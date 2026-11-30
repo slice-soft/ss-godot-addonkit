@@ -22,7 +22,8 @@ Commands:
   outdated                                        list addons with newer versions
   help                                            show this text
 
-Set GITHUB_TOKEN to raise GitHub API rate limits or reach private repos."""
+Set GITHUB_TOKEN to raise the GitHub API rate limit (it is only used to list
+tags and releases). Private repositories are not supported yet."""
 
 # command -> {usage, min, max positional count, allowed flags}
 const SPEC := {

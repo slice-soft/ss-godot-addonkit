@@ -141,7 +141,9 @@ func test_rate_limit_message() -> void:
 	for status in [403, 429]:
 		var msg := HttpFetcher._error_for(status, API)
 		check(msg.contains("GITHUB_TOKEN"), "%d mentions env" % status)
-		check(msg.contains("addonkit/github_token"), "%d mentions setting" % status)
+		check(not msg.contains("addonkit/github_token"), "%d does not promise an editor setting" % status)
+		check(msg.contains(API), "%d names the url" % status)
+		check_eq(HttpFetcher._error_for(status, CODELOAD), "%s returned %d" % [CODELOAD, status], "%d elsewhere is plain" % status)
 		check(msg.to_lower().contains("rate limit"), "%d mentions rate limit" % status)
 	check_eq(HttpFetcher._error_for(404, "https://u/x"), "https://u/x returned 404", "404 text")
 	check(HttpFetcher._error_for(500, "https://h/x").contains("500"), "other status in message")

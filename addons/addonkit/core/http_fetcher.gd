@@ -42,7 +42,7 @@ static func _https_error(url: String) -> String:
 
 static func _error_for(status: int, url: String) -> String:
 	if _is_api(url) and (status == 403 or status == 429):
-		return "%s returned %d: GitHub rate limit hit or access denied. Set the GITHUB_TOKEN environment variable or the addonkit/github_token editor setting to raise the limit." % [url, status]
+		return "%s returned %d: GitHub API rate limit hit (or access denied). Set the GITHUB_TOKEN environment variable to raise the limit, then re-run." % [url, status]
 	return "%s returned %d" % [url, status]
 
 

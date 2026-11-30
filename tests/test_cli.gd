@@ -54,3 +54,11 @@ func test_parse_other_commands() -> void:
 	check(not _p(["why"])["ok"], "why needs name")
 	check(_p(["outdated"])["ok"], "outdated ok")
 	check(not _p(["outdated", "x"])["ok"], "outdated rejects extra positional")
+
+
+func test_usage_token_wording() -> void:
+	var usage: String = Cli.USAGE
+	check(usage.contains("GITHUB_TOKEN"), "usage mentions GITHUB_TOKEN")
+	check(usage.contains("rate limit"), "usage says it raises the rate limit")
+	check(usage.contains("not supported yet"), "usage says private repos are not supported yet")
+	check(not usage.contains("reach private repos"), "usage does not promise private repo access")
