@@ -33,6 +33,8 @@ func _remove_recursive(abs_path: String) -> void:
 	if not DirAccess.dir_exists_absolute(abs_path):
 		return
 	var da := DirAccess.open(abs_path)
+	if da == null:
+		return
 	da.include_hidden = true
 	for d in da.get_directories():
 		_remove_recursive(abs_path.path_join(d))

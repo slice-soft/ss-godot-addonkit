@@ -15,6 +15,9 @@ static func _fail(msg: String) -> Dictionary:
 
 ## True for macOS archive metadata: anything under __MACOSX/, .DS_Store files
 ## and AppleDouble "._*" files. They are never located or extracted.
+## Note: every entry whose last segment starts with "._" is treated as an
+## AppleDouble file (resource fork / extended attributes written by macOS
+## Archive Utility), so a real file named like that is never installed.
 static func is_mac_metadata(entry: String) -> bool:
 	if entry.begins_with("__MACOSX/"):
 		return true

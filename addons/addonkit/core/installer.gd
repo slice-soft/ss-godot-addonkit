@@ -67,8 +67,9 @@ static func remove_tree(path: String) -> int:
 	return DirAccess.remove_absolute(p)
 
 
-## Copies a folder tree, hidden entries included. Symlinks are skipped (never
-## followed).
+## Copies a folder tree, hidden entries included. Symlinks (to files or
+## folders) are skipped, not copied and never followed, so a copy can never
+## reach outside `from`. Only used by _move's cross-filesystem fallback.
 static func _copy_tree(from: String, to: String) -> int:
 	var e := DirAccess.make_dir_recursive_absolute(to)
 	if e != OK:
