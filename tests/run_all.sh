@@ -15,7 +15,11 @@ for f in tests/test_*.gd; do
 	code=$?
 	echo "$out"
 	last="$(echo "$out" | grep '^RESULT:' | tail -n 1)"
-	if [ $code -ne 0 ] || [[ "$last" != "RESULT: PASS"* ]]; then
+	errs="$(echo "$out" | grep -c -E 'SCRIPT ERROR|Parse Error')"
+	if [ "$errs" -gt 0 ]; then
+		fail=1
+		summary+="$name ... FAILED ($errs SCRIPT ERROR/Parse Error lines in output) ${last:-no RESULT line}"$'\n'
+	elif [ $code -ne 0 ] || [[ "$last" != "RESULT: PASS"* ]]; then
 		fail=1
 		summary+="$name ... FAILED (exit $code) ${last:-no RESULT line}"$'\n'
 	else
