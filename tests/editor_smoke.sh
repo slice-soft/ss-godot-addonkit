@@ -34,12 +34,20 @@ out="$("$GODOT" --headless --editor --path "$tmp" --quit-after "$FRAMES" 2>&1)"
 code=$?
 
 fail=0
+if [ $code -ne 0 ]; then
+	echo "editor_smoke: the editor exited with code $code"
+	fail=1
+fi
 if ! grep -q "addonkit: dock ready" <<<"$out"; then
 	echo "editor_smoke: 'addonkit: dock ready' not found in the editor output"
 	fail=1
 fi
 if grep -q -E "SCRIPT ERROR|Parse Error|Failed to load script" <<<"$out"; then
 	echo "editor_smoke: script errors in the editor output"
+	fail=1
+fi
+if grep -q -E '^ERROR:.*addonkit' <<<"$out"; then
+	echo "editor_smoke: errors mentioning addonkit in the editor output"
 	fail=1
 fi
 
