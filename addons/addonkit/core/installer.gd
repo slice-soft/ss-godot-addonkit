@@ -23,11 +23,26 @@ static func _fail(msg: String) -> Dictionary:
 	return {"ok": false, "sha256": "", "path": "", "error": msg}
 
 
+## True when `name` is a safe single folder name (no path tricks).
+static func valid_name(name: String) -> bool:
+	if name == "" or name == "." or name == "..":
+		return false
+	for bad in ["/", "\\", ":"]:
+		if name.contains(bad):
+			return false
+	if ".." in name.split("/"):
+		return false
+	return name.is_valid_filename()
+
+
 ## Recursive delete of a folder (absolute or virtual path). OK if absent.
 static func remove_tree(path: String) -> int:
 	var p := _abs(path)
 	if not DirAccess.dir_exists_absolute(p):
 		return OK
+	var parent := DirAccess.open(p.get_base_dir())
+	if parent != null and parent.is_link(p):
+		return DirAccess.remove_absolute(p)
 	for d in DirAccess.get_directories_at(p):
 		var e := remove_tree(p.path_join(d))
 		if e != OK:
@@ -75,6 +90,8 @@ static func _move(from: String, to: String) -> int:
 
 
 func install_one(name: String, url: String, expected_sha: String, path_hint: String, adopt: bool, lock: Dictionary) -> Dictionary:
+	if not valid_name(name):
+		return _fail("\"%s\": not a valid addon name. Fix the key in addonkit.cfg / addonkit.lock." % name)
 	var live := _addons_root.path_join(name)
 	var live_exists := DirAccess.dir_exists_absolute(_abs(live))
 	if live_exists and not lock.has(name) and not adopt:
@@ -135,6 +152,8 @@ func install_one(name: String, url: String, expected_sha: String, path_hint: Str
 
 
 func uninstall(name: String) -> int:
+	if not valid_name(name):
+		return ERR_INVALID_PARAMETER
 	return remove_tree(_addons_root.path_join(name))
 
 

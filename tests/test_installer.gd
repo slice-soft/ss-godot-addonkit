@@ -104,7 +104,7 @@ func test_checksum_mismatch_writes_nothing() -> void:
 	check(r2.ok, "matching sha ok")
 
 
-func test_extract_failure_leaves_live_folder_and_cleans_staging() -> void:
+func test_corrupt_archive_leaves_live_folder_and_cleans_staging() -> void:
 	var s := _setup("exfail")
 	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, _v({"a.gd": "A"}))}
 	await s.inst.install_one("foo", URL, "", "", false, {})
@@ -156,3 +156,55 @@ func test_set_plugins_enabled() -> void:
 	check(not now.has(root + "/nocfg/plugin.cfg"), "skips missing cfg")
 	check_eq(now.size(), 2, "no duplicates")
 	ProjectSettings.set_setting(key, original if had else null)
+
+
+func test_zip_slip_extract_failure_cleans_up() -> void:
+	var s := _setup("slip")
+	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, _v({"a.gd": "A"}))}
+	await s.inst.install_one("foo", URL, "", "", false, {})
+	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, {
+		"foo/plugin.cfg": "c", "foo/../../evil.gd": "evil"})}
+	var r: Dictionary = await s.inst.install_one("foo", URL, "", "", false, {"foo": {}})
+	check(not r.ok, "failed")
+	check(String(r.error).contains("unsafe"), "extract branch: " + str(r.error))
+	check(FileAccess.file_exists(s.root + "/foo/a.gd"), "live intact")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(s.staging + "/foo.new")), "no .new")
+	check(not FileAccess.file_exists(s.staging + "/foo.zip"), "no zip")
+
+
+func _sentinel(path: String) -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path.get_base_dir()))
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("s")
+	f.close()
+
+
+func test_invalid_names_rejected() -> void:
+	var s := _setup("badname")
+	var outer: String = s.root.get_base_dir()
+	_sentinel(s.root + "/keep/k.gd")
+	_sentinel(outer + "/outer_sentinel.txt")
+	for bad in ["", ".", "..", "a/../..", "a/b", "a\\b", "c:x"]:
+		check_eq(s.inst.uninstall(bad), ERR_INVALID_PARAMETER, "uninstall rejects '%s'" % bad)
+	check(FileAccess.file_exists(s.root + "/keep/k.gd"), "addons root intact")
+	check(FileAccess.file_exists(outer + "/outer_sentinel.txt"), "parent intact")
+	for bad in ["", "../x", ".."]:
+		var r: Dictionary = await s.inst.install_one(bad, URL, "", "", true, {})
+		check(not r.ok, "install rejects '%s'" % bad)
+		check(String(r.error).contains("not a valid addon name"), "error text")
+	check_eq(s.f.calls.size(), 0, "no download")
+	check(FileAccess.file_exists(s.root + "/keep/k.gd"), "root still intact")
+
+
+func test_remove_tree_does_not_follow_symlink() -> void:
+	var dir := tmp_dir("symlink")
+	_sentinel(dir + "/target/t.gd")
+	var link := ProjectSettings.globalize_path(dir + "/link")
+	var out := []
+	OS.execute("ln", ["-s", ProjectSettings.globalize_path(dir + "/target"), link], out)
+	if not DirAccess.dir_exists_absolute(link):
+		print("  skip (no symlink support)")
+		return
+	check_eq(Installer.remove_tree(dir + "/link"), OK, "remove link")
+	check(FileAccess.file_exists(dir + "/target/t.gd"), "target intact")
+	check(not DirAccess.dir_exists_absolute(link), "link removed")
