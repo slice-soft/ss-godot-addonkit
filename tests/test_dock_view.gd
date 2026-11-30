@@ -231,6 +231,18 @@ func test_restart_bar_shows_on_signal() -> void:
 	dock.free()
 
 
+func test_restart_bar_merges_names() -> void:
+	var t := _world("dv_restart_merge")
+	var dock: Control = await _dock(t)
+	t.ctl.restart_suggested.emit(PackedStringArray(["event-bus"]))
+	t.ctl.restart_suggested.emit(PackedStringArray(["addonkit", "event-bus"]))
+	t.ctl.restart_suggested.emit(PackedStringArray(["dialogue"]))
+	check_eq(_n(dock, "RestartLabel").text,
+		"Restart the editor to load the new version of: addonkit, dialogue, event-bus",
+		"every name since the bar appeared, sorted, once each")
+	dock.free()
+
+
 func test_error_goes_to_log() -> void:
 	var t := _world("dv_err")
 	KitWorld.manifest(t.w, {"dialogue": "^1.0.0"})

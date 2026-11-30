@@ -30,6 +30,7 @@ var _log: RichTextLabel
 var _restart_bar: HBoxContainer
 var _restart_label: Label
 var _restart_button: Button
+var _restart_names := PackedStringArray()
 var _add_dialog: ConfirmationDialog
 var _name_edit: LineEdit
 var _source_edit: LineEdit
@@ -268,8 +269,19 @@ func _on_rows(rows: Array) -> void:
 	_update_buttons()
 
 
+## Merges the names into the ones already shown while the bar is visible (a
+## restart is still pending for all of them), sorted and without duplicates.
 func _on_restart_suggested(names: PackedStringArray) -> void:
-	_restart_label.text = RESTART_TEXT % ", ".join(names)
+	var all := {}
+	if _restart_bar.visible:
+		for n in _restart_names:
+			all[n] = true
+	for n in names:
+		all[n] = true
+	var sorted := PackedStringArray(all.keys())
+	sorted.sort()
+	_restart_names = sorted
+	_restart_label.text = RESTART_TEXT % ", ".join(sorted)
 	_restart_bar.visible = true
 
 
