@@ -15,7 +15,7 @@ Usage: godot --headless -s res://addons/addonkit/cli.gd -- <command> [args]
 
 Commands:
   install [--frozen]                              install everything in addonkit.cfg
-  add <name> <github:owner/repo> [range] [--adopt] add a dependency (range defaults to *)
+  add <name> <github:owner/repo> [range] [--adopt] add a dependency (range defaults to ^latest)
   update [name]                                   update one or all addons within their ranges
   remove <name>                                   remove an addon
   why <name>                                      show what requires an addon
@@ -62,7 +62,7 @@ static func parse_args(args: PackedStringArray) -> Dictionary:
 	if positional.size() < spec["min"] or positional.size() > spec["max"]:
 		return _err("wrong arguments for '%s'. Usage: %s" % [cmd, spec["usage"]])
 	if cmd == "add" and positional.size() == 2:
-		positional.append("*")
+		positional.append("")
 	for f in spec["flags"]:
 		if not flags.has(f):
 			flags[f] = false

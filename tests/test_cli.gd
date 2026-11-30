@@ -19,7 +19,7 @@ func test_parse_install_frozen() -> void:
 func test_parse_add_defaults_range_star() -> void:
 	var r := _p(["add", "foo", "github:o/r"])
 	check(r["ok"], "add ok")
-	check_eq(r["positional"], ["foo", "github:o/r", "*"], "range defaults to *")
+	check_eq(r["positional"], ["foo", "github:o/r", ""], "range defaults to empty (latest)")
 	var r2 := _p(["add", "foo", "github:o/r", "^1.2.0", "--adopt"])
 	check_eq(r2["positional"], ["foo", "github:o/r", "^1.2.0"], "explicit range kept")
 	check_eq(r2["flags"].get("adopt", false), true, "adopt flag set")

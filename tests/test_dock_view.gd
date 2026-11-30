@@ -1,0 +1,321 @@
+extends "res://tests/suite.gd"
+## The Addons dock view, driven headless by pressing its buttons and emitting
+## its dialogs' confirmed signals. Controller over the shared fake GitHub world
+## with a fake editor bridge. Never loads plugin.gd or dock/editor_bridge.gd.
+
+const AddonsDock = preload("res://addons/addonkit/dock/addons_dock.gd")
+const DockController = preload("res://addons/addonkit/dock/dock_controller.gd")
+const KitWorld = preload("res://tests/kit_world.gd")
+const FakeBridge = preload("res://tests/fake_bridge.gd")
+const SelfWorld = preload("res://tests/self_world.gd")
+const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
+
+const SRC := KitWorld.SRC
+const HINT := "No addons yet. Use Add to install one from GitHub."
+const ACTIONS := ["InstallButton", "UpdateAllButton", "OutdatedButton", "AddButton", "RefreshButton",
+	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton", "CheckSelfButton", "SelfUpdateButton"]
+
+
+## {w, bridge, ctl}; the dock is not built yet (see _dock).
+func _world(id: String) -> Dictionary:
+	var w := KitWorld.world(self, id)
+	var bridge := FakeBridge.new()
+	var ctl = DockController.new(bridge, func(_token: String): return KitWorld.make_kit(w))
+	return {"w": w, "bridge": bridge, "ctl": ctl}
+
+
+## Builds the dock under the SceneTree root and sets it up on t.ctl.
+func _dock(t: Dictionary) -> Control:
+	var dock: Control = AddonsDock.new()
+	root.add_child(dock)
+	dock.setup(t.ctl)
+	await process_frame
+	t["dock"] = dock
+	return dock
+
+
+func _n(dock: Node, name: String) -> Node:
+	return dock.find_child(name, true, false)
+
+
+func _wait(t: Dictionary) -> void:
+	while t.ctl.busy:
+		await t.ctl.busy_changed
+
+
+func _rows(dock: Node) -> Array:
+	var out: Array = []
+	var tree: Tree = _n(dock, "Table")
+	var top := tree.get_root()
+	if top == null:
+		return out
+	for item in top.get_children():
+		out.append([item.get_text(0), item.get_text(1), item.get_text(2), item.get_text(3)])
+	return out
+
+
+func _select(dock: Node, name: String) -> void:
+	var tree: Tree = _n(dock, "Table")
+	for item in tree.get_root().get_children():
+		if item.get_text(0) == name:
+			item.select(0)
+			return
+	check(false, "row %s to select" % name)
+
+
+func _installed(id: String) -> Dictionary:
+	var t := _world(id)
+	KitWorld.manifest(t.w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "setup install ok " + str(r.get("error", "")))
+	return t
+
+
+func test_table_rows_after_install() -> void:
+	var t: Dictionary = await _installed("dv_rows")
+	var dock: Control = await _dock(t)
+	check_eq(dock.name, StringName("Addons"), "dock title")
+	var tree: Tree = _n(dock, "Table")
+	check(tree is Tree, "Table is a Tree")
+	check_eq(tree.columns, 4, "4 columns")
+	var titles := []
+	for i in 4:
+		titles.append(tree.get_column_title(i))
+	check_eq(titles, ["Name", "Range", "Locked", "Status"], "column titles")
+	check_eq(_rows(dock), [["dialogue", "^1.0.0", "1.0.0", "installed"],
+		["event-bus", "via dialogue", "0.1.0", "installed"]], "row texts")
+	check_eq(_n(dock, "EmptyHint").visible, false, "no hint with rows")
+	dock.free()
+
+
+func test_empty_project_shows_hint() -> void:
+	var t := _world("dv_empty")
+	var dock: Control = await _dock(t)
+	var hint: Label = _n(dock, "EmptyHint")
+	check(hint is Label, "EmptyHint is a Label")
+	check_eq(hint.text, HINT, "hint text")
+	check_eq(hint.visible, true, "hint visible")
+	check_eq(_rows(dock), [], "no rows")
+	check(not FileAccess.file_exists(t.w.root + "/addonkit.cfg"), "nothing written")
+	dock.free()
+
+
+func test_buttons_disabled_while_busy() -> void:
+	var t: Dictionary = await _installed("dv_busy")
+	var dock: Control = await _dock(t)
+	for n in ["UpdateButton", "RemoveButton", "WhyButton"]:
+		check_eq(_n(dock, n).disabled, true, n + " disabled before a selection")
+	_select(dock, "dialogue")
+	for n in ["UpdateButton", "RemoveButton", "WhyButton"]:
+		check_eq(_n(dock, n).disabled, false, n + " enabled after selecting")
+	_n(dock, "InstallButton").pressed.emit()
+	check_eq(t.ctl.busy, true, "install running")
+	for n in ACTIONS:
+		check_eq(_n(dock, n).disabled, true, n + " disabled while busy")
+	# A second click while busy is ignored (the button is disabled and the
+	# controller refuses re-entry).
+	_n(dock, "InstallButton").pressed.emit()
+	await _wait(t)
+	for n in ["InstallButton", "UpdateAllButton", "OutdatedButton", "AddButton", "RefreshButton"]:
+		check_eq(_n(dock, n).disabled, false, n + " enabled after")
+	dock.free()
+
+
+func test_add_dialog_runs_add() -> void:
+	var t := _world("dv_add")
+	var dock: Control = await _dock(t)
+	_n(dock, "AddButton").pressed.emit()
+	var dlg: ConfirmationDialog = _n(dock, "AddDialog")
+	check(dlg is ConfirmationDialog, "AddDialog is a ConfirmationDialog")
+	check_eq(_n(dock, "SourceEdit").placeholder_text, "github:owner/repo", "source placeholder")
+	check_eq(_n(dock, "RangeEdit").placeholder_text, "latest", "range placeholder")
+	check(_n(dock, "AdoptCheck") is CheckBox, "AdoptCheck is a CheckBox")
+	_n(dock, "NameEdit").text = "dialogue"
+	_n(dock, "SourceEdit").text = SRC
+	_n(dock, "RangeEdit").text = ""
+	dlg.confirmed.emit()
+	await _wait(t)
+	var names := []
+	for r in _rows(dock):
+		names.append(r[0])
+	check_eq(names, ["dialogue", "event-bus"], "table has dialogue")
+	check_eq(_rows(dock)[0][1], "^1.1.0", "empty range = latest")
+	check_eq(t.bridge.sets(), [["dialogue", true], ["event-bus", true]], "plugins enabled through the bridge")
+	dock.free()
+
+
+func test_remove_needs_confirmation() -> void:
+	var t: Dictionary = await _installed("dv_rm")
+	var dock: Control = await _dock(t)
+	_select(dock, "dialogue")
+	_n(dock, "RemoveButton").pressed.emit()
+	await process_frame
+	var dlg: ConfirmationDialog = _n(dock, "RemoveDialog")
+	check(dlg is ConfirmationDialog, "RemoveDialog is a ConfirmationDialog")
+	check_eq(dlg.dialog_text, "Remove dialogue? Its folder res://addons/dialogue and any dependencies nothing else needs will be deleted.", "remove text")
+	check_eq(t.ctl.busy, false, "nothing running yet")
+	check_eq(KitWorld.installed(t.w, "dialogue"), "1.0.0", "still installed before confirming")
+	dlg.confirmed.emit()
+	await _wait(t)
+	check_eq(KitWorld.installed(t.w, "dialogue"), "<none>", "removed after confirming")
+	check_eq(_rows(dock), [], "table empty")
+	check_eq(_n(dock, "RemoveButton").disabled, true, "no selection after the refresh")
+	dock.free()
+
+
+func test_build_why_tree() -> void:
+	var tree := Tree.new()
+	AddonsDock.build_why_tree(tree, PackedStringArray(["<root> -> a -> c", "<root> -> b -> c"]))
+	check_eq(tree.hide_root, true, "root hidden")
+	var top: Array = tree.get_root().get_children()
+	check_eq(top.size(), 2, "two top items")
+	check_eq([top[0].get_text(0), top[1].get_text(0)], ["a", "b"], "top items a and b")
+	for item in top:
+		var kids: Array = item.get_children()
+		check_eq(kids.size(), 1, item.get_text(0) + " has one child")
+		check_eq(kids[0].get_text(0), "c", item.get_text(0) + " -> c")
+	# Common prefixes are shared.
+	AddonsDock.build_why_tree(tree, PackedStringArray(["<root> -> a -> b -> d", "<root> -> a -> c -> d"]))
+	top = tree.get_root().get_children()
+	check_eq(top.size(), 1, "rebuilt: one top item")
+	check_eq(top[0].get_child_count(), 2, "a has b and c")
+	tree.free()
+
+
+func test_why_button_fills_why_tree() -> void:
+	var t: Dictionary = await _installed("dv_why")
+	var dock: Control = await _dock(t)
+	_select(dock, "event-bus")
+	_n(dock, "WhyButton").pressed.emit()
+	await _wait(t)
+	var dlg = _n(dock, "WhyDialog")
+	check(dlg is AcceptDialog, "WhyDialog is an AcceptDialog")
+	var tree: Tree = _n(dock, "WhyTree")
+	var top: Array = tree.get_root().get_children()
+	check_eq(top.size(), 1, "one top item")
+	check_eq(top[0].get_text(0), "dialogue", "dialogue at the top")
+	check_eq(top[0].get_child(0).get_text(0), "event-bus", "event-bus under it")
+	dock.free()
+
+
+func test_table_omits_addonkit() -> void:
+	var t: Dictionary = await _installed("dv_self")
+	var path: String = t.w.root + "/addonkit.lock"
+	var entries: Dictionary = ConfigIO.read_lock(path).entries
+	entries["addonkit"] = entries["event-bus"].duplicate()
+	ConfigIO.write_lock(path, entries)
+	var dock: Control = await _dock(t)
+	var names := []
+	for r in _rows(dock):
+		names.append(r[0])
+	check_eq(names, ["dialogue", "event-bus"], "addonkit omitted")
+	dock.free()
+
+
+func test_restart_bar_shows_on_signal() -> void:
+	var t := _world("dv_restart")
+	var dock: Control = await _dock(t)
+	var bar: HBoxContainer = _n(dock, "RestartBar")
+	check(bar is HBoxContainer, "RestartBar is an HBoxContainer")
+	check_eq(bar.visible, false, "hidden at first")
+	t.ctl.restart_suggested.emit(PackedStringArray(["dialogue", "event-bus"]))
+	check_eq(bar.visible, true, "shown on restart_suggested")
+	var found := false
+	for c in bar.get_children():
+		if c is Label and c.text == "Restart the editor to load the new version of: dialogue, event-bus":
+			found = true
+	check(found, "restart label text")
+	check_eq(t.bridge.restarts, 0, "never restarts on its own")
+	_n(dock, "RestartButton").pressed.emit()
+	check_eq(t.bridge.restarts, 1, "RestartButton restarts through the bridge")
+	dock.free()
+
+
+func test_restart_bar_merges_names() -> void:
+	var t := _world("dv_restart_merge")
+	var dock: Control = await _dock(t)
+	t.ctl.restart_suggested.emit(PackedStringArray(["event-bus"]))
+	t.ctl.restart_suggested.emit(PackedStringArray(["addonkit", "event-bus"]))
+	t.ctl.restart_suggested.emit(PackedStringArray(["dialogue"]))
+	check_eq(_n(dock, "RestartLabel").text,
+		"Restart the editor to load the new version of: addonkit, dialogue, event-bus",
+		"every name since the bar appeared, sorted, once each")
+	dock.free()
+
+
+func test_error_goes_to_log() -> void:
+	var t := _world("dv_err")
+	KitWorld.manifest(t.w, {"dialogue": "^1.0.0"})
+	var lf := FileAccess.open(t.w.root + "/addonkit.lock", FileAccess.WRITE)
+	lf.store_string("[dialogue]\nversion=\"1.0.0\"\n")
+	lf.close()
+	var dock: Control = await _dock(t)
+	var log: RichTextLabel = _n(dock, "Log")
+	check(log is RichTextLabel, "Log is a RichTextLabel")
+	check(log.get_parsed_text().contains("addonkit.lock"), "error in the log: " + log.get_parsed_text())
+	check_eq(_rows(dock), [], "table empty")
+	check_eq(_n(dock, "EmptyHint").visible, false, "no hint when there is an error")
+	dock.free()
+
+
+func test_messages_go_to_log() -> void:
+	var t: Dictionary = await _installed("dv_msg")
+	var dock: Control = await _dock(t)
+	_n(dock, "OutdatedButton").pressed.emit()
+	await _wait(t)
+	check(_n(dock, "Log").get_parsed_text().contains("dialogue 1.0.0 -> 1.1.0"), "outdated line logged")
+	dock.free()
+
+
+func test_self_update_button_flow() -> void:
+	var sw := SelfWorld.world(self, "dv_selfup")
+	var bridge := FakeBridge.new()
+	var ctl = DockController.new(bridge, func(_token: String): return KitWorld.make_kit(KitWorld.world(self, "dv_selfup_kit")),
+		func(_token: String): return SelfWorld.make(sw, sw.f))
+	var t := {"ctl": ctl, "bridge": bridge}
+	var dock: Control = await _dock(t)
+	var bar: HBoxContainer = _n(dock, "SelfUpdateBar")
+	check(bar is HBoxContainer, "SelfUpdateBar is an HBoxContainer")
+	check_eq(_n(dock, "VersionLabel").text, "addonkit 0.1.0", "version label")
+	var check_btn: Button = _n(dock, "CheckSelfButton")
+	check_eq(check_btn.text, "Check for addonkit updates", "check button text")
+	var up: Button = _n(dock, "SelfUpdateButton")
+	check_eq(up.visible, false, "update button hidden at first")
+	check_eq(sw.f.calls, [] as Array[String], "no network call on startup")
+	check_btn.pressed.emit()
+	await _wait(t)
+	check_eq(up.visible, true, "update button shown when a newer release exists")
+	check_eq(up.text, "Update addonkit to 0.2.0", "update button text")
+	check(_n(dock, "Log").get_parsed_text().contains("addonkit 0.2.0 is available"), "check logged")
+	up.pressed.emit()
+	await process_frame
+	var dlg: ConfirmationDialog = _n(dock, "SelfUpdateDialog")
+	check(dlg is ConfirmationDialog, "SelfUpdateDialog is a ConfirmationDialog")
+	check(dlg.dialog_text.contains("0.2.0"), "dialog names the version: " + dlg.dialog_text)
+	check_eq(SelfWorld.SelfUpdate.installed_version(sw.addons), "0.1.0", "nothing applied before confirming")
+	dlg.confirmed.emit()
+	await _wait(t)
+	# The view's handler resumes after the controller returns (one frame on).
+	await process_frame
+	check_eq(SelfWorld.SelfUpdate.installed_version(sw.addons), "0.2.0", "applied after confirming")
+	check_eq(_n(dock, "RestartBar").visible, true, "restart bar shown")
+	check(_n(dock, "RestartLabel").text.ends_with(": addonkit"), "restart bar names addonkit: " + _n(dock, "RestartLabel").text)
+	check_eq(up.visible, false, "update button hidden again")
+	check_eq(_n(dock, "VersionLabel").text, "addonkit 0.2.0", "version label updated")
+	check_eq(bridge.restarts, 0, "never restarts on its own")
+	dock.free()
+
+
+func test_self_update_up_to_date_hides_button() -> void:
+	var sw := SelfWorld.world(self, "dv_selfsame")
+	SelfWorld._write(sw.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("0.2.0"))
+	var bridge := FakeBridge.new()
+	var ctl = DockController.new(bridge, func(_token: String): return KitWorld.make_kit(KitWorld.world(self, "dv_selfsame_kit")),
+		func(_token: String): return SelfWorld.make(sw, sw.f))
+	var t := {"ctl": ctl, "bridge": bridge}
+	var dock: Control = await _dock(t)
+	_n(dock, "CheckSelfButton").pressed.emit()
+	await _wait(t)
+	check_eq(_n(dock, "SelfUpdateButton").visible, false, "no button when up to date")
+	check(_n(dock, "Log").get_parsed_text().contains("up to date"), "up to date logged")
+	dock.free()

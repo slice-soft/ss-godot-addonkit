@@ -14,6 +14,9 @@ extends RefCounted
 ##      editor_plugins/enabled (only that line of project.godot). Addons
 ##      already in the lock (reinstalled or updated) and an adopted folder keep
 ##      whatever enabled state project.godot has.
+##      Every command result also carries enable / disable / updated (sorted
+##      names: new to the lock, removed, and re-swapped addons that were
+##      already locked), empty when nothing applies or on failure.
 ##   5. after success, cached zips of urls no longer in the lock are pruned
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
@@ -30,6 +33,13 @@ const ROOT := "<root>"
 var staging_root := "user://addonkit/staging"
 var cache_root := "user://addonkit/cache"
 var save_project_settings := true
+## When false, the core never touches editor_plugins/enabled (neither
+## ProjectSettings nor project.godot); the editor dock enables and disables
+## plugins itself, using the enable / disable lists of the result.
+var manage_plugins := true
+## Optional hook: called once, synchronously, with the names about to be
+## uninstalled, before the first folder is deleted.
+var before_remove: Callable
 
 var manifest_path: String
 var lock_path: String
@@ -70,7 +80,7 @@ func add(name: String, source: String, range_str: String, adopt: bool) -> Dictio
 		return _fail("\"%s\": not a valid addon name; use a plain folder name such as my-addon." % name)
 	if not ConfigIO.parse_source(source).ok:
 		return _fail("%s: invalid source '%s'; use github:<owner>/<repo>." % [name, source])
-	if not Semver.parse_range(range_str).ok:
+	if range_str != "" and not Semver.parse_range(range_str).ok:
 		return _fail("%s: invalid version range '%s'; use ^X.Y.Z, ~X.Y.Z, =X.Y.Z or *." % [name, range_str])
 	var st := _load()
 	if not st.ok:
@@ -80,6 +90,14 @@ func add(name: String, source: String, range_str: String, adopt: bool) -> Dictio
 	if str(prev.get("source", "")) == source:
 		spec = prev.duplicate()
 	spec["source"] = source
+	if range_str == "":
+		var listed: Dictionary = await _provider().versions(name, spec)
+		if not listed.get("ok", false):
+			return _fail("%s: %s" % [name, str(listed.get("error", "could not list versions"))])
+		var best: Dictionary = Resolver.highest(listed.get("versions", []), [Semver.parse_range("*")])
+		if best.is_empty():
+			return _fail("%s: no released version found in %s; pass a range explicitly." % [name, source])
+		range_str = "^" + Semver.to_str(best.version)
 	spec["version"] = range_str
 	var saved = _save_manifest()
 	var err := ConfigIO.write_manifest_entry(manifest_path, name, spec)
@@ -152,6 +170,49 @@ func why(name: String) -> Dictionary:
 	if not st.lock.has(name):
 		return _fail("%s is not in addonkit.lock; run `install` or check the name." % name)
 	return {"ok": true, "messages": LockPlan.why_paths(st.lock, name), "error": ""}
+
+
+## Synchronous and offline: one row per manifest or lock name, sorted by name,
+## for the editor dock's table. {ok, error, rows}; each row is
+## {name, range, source, locked, requested_by, state}. range is the manifest
+## range ("" for a transitive dependency); locked is the lock version or "".
+## state: "unused" (locked, nothing reaches it), "needs install" (the manifest
+## wants it and the lock does not cover it), "missing" (locked but its folder is
+## gone), else "installed". Writes nothing.
+func status() -> Dictionary:
+	var st := _load()
+	if not st.ok:
+		return {"ok": false, "error": st.error, "rows": []}
+	var drifting := {}
+	for line in LockPlan.drift(st.manifest, st.lock):
+		drifting[line.get_slice(" (", 0)] = true
+	var names := {}
+	for name in st.manifest:
+		names[name] = true
+	for name in st.lock:
+		names[name] = true
+	var rows: Array = []
+	for name in _sorted(names):
+		var spec: Dictionary = st.manifest.get(name, {})
+		var e: Dictionary = st.lock.get(name, {})
+		var by := PackedStringArray()
+		for r in e.get("requested_by", []):
+			if r != ROOT:
+				by.append(r)
+		var state := "installed"
+		if drifting.has(name):
+			state = "needs install" if st.manifest.has(name) else "unused"
+		elif not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(addons_root.path_join(name))):
+			state = "missing"
+		rows.append({
+			"name": name,
+			"range": str(spec.get("version", "")) if st.manifest.has(name) else "",
+			"source": str(spec.get("source", e.get("source", ""))),
+			"locked": str(e.get("version", "")),
+			"requested_by": by,
+			"state": state,
+		})
+	return {"ok": true, "error": "", "rows": rows}
 
 
 ## Reads only tag lists (no archive downloads). For each locked addon:
@@ -322,22 +383,32 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
 		wrote_lock = true
 	var removed := PackedStringArray()
+	var doomed := PackedStringArray()
 	for name in _sorted(old):
-		if target.has(name):
-			continue
+		if not target.has(name):
+			doomed.append(name)
+	if not doomed.is_empty() and before_remove.is_valid():
+		before_remove.call(doomed)
+	for name in doomed:
 		if inst.uninstall(name) != OK:
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		removed.append(name)
 		msgs.append("removed %s" % name)
-	# Only addons new to the lock whose folder did not exist before are enabled.
+	# Only addons new to the lock whose folder did not exist before are enabled,
+	# and only when the folder has a plugin.cfg (a library addon has no editor
+	# plugin to enable; the dock enables every name listed here).
 	# Addons the lock already managed, and an adopted folder, keep whatever
 	# state project.godot gives them (the user may have disabled them, or a
 	# fresh clone already lists them).
 	var enable := PackedStringArray()
+	var updated := PackedStringArray()
 	for name in todo:
 		if not old.has(name) and name != adopt_name:
-			enable.append(name)
-	if not enable.is_empty() or not removed.is_empty():
+			if Installer.has_plugin_cfg(addons_root, name):
+				enable.append(name)
+		elif old.has(name):
+			updated.append(name)
+	if manage_plugins and (not enable.is_empty() or not removed.is_empty()):
 		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
 		if not p.ok:
 			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
@@ -346,7 +417,7 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		for name in new_lock:
 			keep.append(new_lock[name].url)
 		provider.prune(keep)
-	return {"ok": true, "messages": msgs, "error": ""}
+	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated}
 
 
 ## After a phase-2 failure: addons swapped in this run that are new to the lock
@@ -421,4 +492,5 @@ static func _sorted(d: Dictionary) -> Array:
 
 
 static func _fail(error: String, messages: PackedStringArray = PackedStringArray()) -> Dictionary:
-	return {"ok": false, "messages": messages, "error": error}
+	return {"ok": false, "messages": messages, "error": error,
+		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray()}

@@ -6,73 +6,34 @@ extends "res://tests/suite.gd"
 const Addonkit = preload("res://addons/addonkit/core/addonkit.gd")
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Installer = preload("res://addons/addonkit/core/installer.gd")
-const FakeFetcher = preload("res://tests/fake_fetcher.gd")
-const ZipBuilder = preload("res://tests/zip_builder.gd")
+const KitWorld = preload("res://tests/kit_world.gd")
 
-const API := "https://api.github.com/repos/acme/kit/"
-const SRC := "github:acme/kit"
-const CODELOAD := "https://codeload.github.com/acme/kit/zip/refs/tags/"
-const ASSET_URL := "https://github.com/acme/kit/releases/download/dialogue-v1.1.0/dialogue-v1.1.0.zip"
-const DIALOGUE_DEPS := "[dependencies]\nevent-bus={\"source\": \"github:acme/kit\", \"version\": \"^0.1.0\"}\n"
-const TAGS := ["dialogue-v1.0.0", "dialogue-v1.1.0", "event-bus-v0.1.0"]
+const API := KitWorld.API
+const SRC := KitWorld.SRC
+const CODELOAD := KitWorld.CODELOAD
+const ASSET_URL := KitWorld.ASSET_URL
+const DIALOGUE_DEPS := KitWorld.DIALOGUE_DEPS
 const ENABLED := "editor_plugins/enabled"
 
 
 func _plugin(name: String, deps: String) -> String:
-	return "[plugin]\nname=\"%s\"\nscript=\"plugin.gd\"\n\n%s" % [name, deps]
+	return KitWorld.plugin(name, deps)
 
 
 func _zip(path: String, files: Dictionary) -> PackedByteArray:
-	ZipBuilder.build(path, files)
-	return FileAccess.get_file_as_bytes(path)
-
-
-## A codeload snapshot of the monorepo at `tag`: both addons, the tagged one at
-## `version`. version.txt tells the tests which version got installed.
-func _snapshot(dir: String, tag: String) -> PackedByteArray:
-	var top := "kit-%s/" % tag
-	var dv := tag.trim_prefix("dialogue-v") if tag.begins_with("dialogue-v") else "1.0.0"
-	var ev := tag.trim_prefix("event-bus-v") if tag.begins_with("event-bus-v") else "0.1.0"
-	return _zip(dir + "/" + tag + ".zip", {
-		top + "README.md": "kit",
-		top + "addons/dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS),
-		top + "addons/dialogue/version.txt": dv,
-		top + "addons/event-bus/plugin.cfg": _plugin("event-bus", ""),
-		top + "addons/event-bus/version.txt": ev,
-	})
+	return KitWorld.zip(path, files)
 
 
 func _world(id: String, extra_tags: Array = []) -> Dictionary:
-	var root := tmp_dir("ak_" + id)
-	var src := tmp_dir("ak_" + id + "_src")
-	var f := FakeFetcher.new()
-	var tags: Array = TAGS + extra_tags
-	var listed := []
-	for t in tags:
-		listed.append({"name": t})
-		f.routes[CODELOAD + t] = {"status": 200, "bytes": _snapshot(src, t)}
-	f.routes[API + "tags?per_page=100&page=1"] = {"status": 200, "data": listed}
-	f.routes[API + "releases/tags/dialogue-v1.1.0"] = {"status": 200, "data": {"assets": [
-		{"name": "dialogue-v1.1.0.zip", "browser_download_url": ASSET_URL}]}}
-	f.routes[ASSET_URL] = {"status": 200, "bytes": _zip(src + "/asset.zip", {
-		"dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS),
-		"dialogue/version.txt": "1.1.0",
-	})}
-	var ak = Addonkit.new(f, root)
-	ak.staging_root = tmp_dir("ak_" + id + "_staging")
-	ak.cache_root = tmp_dir("ak_" + id + "_cache")
-	ak.save_project_settings = false
-	return {"f": f, "root": root, "ak": ak}
+	return KitWorld.world(self, id, extra_tags)
 
 
 func _manifest(w: Dictionary, deps: Dictionary) -> void:
-	for n in deps:
-		ConfigIO.write_manifest_entry(w.root + "/addonkit.cfg", n, {"source": SRC, "version": deps[n]})
+	KitWorld.manifest(w, deps)
 
 
 func _installed(w: Dictionary, name: String) -> String:
-	var p: String = w.root + "/addons/" + name + "/version.txt"
-	return FileAccess.get_file_as_string(p) if FileAccess.file_exists(p) else "<none>"
+	return KitWorld.installed(w, name)
 
 
 func _lock(w: Dictionary) -> Dictionary:
@@ -80,7 +41,7 @@ func _lock(w: Dictionary) -> Dictionary:
 
 
 func _text(path: String) -> String:
-	return FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else "<absent>"
+	return KitWorld.text(path)
 
 
 func _count(f, url: String) -> int:
@@ -329,6 +290,23 @@ func test_add_installs_and_failure_restores_manifest() -> void:
 	r = await w.ak.add("x", "gitlab:a/b", "*", false)
 	check(not r.ok and r.error.contains("github:"), "invalid source rejected")
 	check_eq(_text(w.root + "/addonkit.cfg"), man, "manifest untouched by rejects")
+
+
+func test_add_without_range_uses_latest() -> void:
+	var w := _world("add_latest")
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "", false)
+	check(r.ok, "add ok " + str(r.error))
+	check_eq(ConfigIO.read_deps(w.root + "/addonkit.cfg").deps.dialogue.version, "^1.1.0", "manifest locks ^latest")
+	check_eq(_installed(w, "dialogue"), "1.1.0", "latest installed")
+
+
+func test_add_without_range_no_release() -> void:
+	var w := _world("add_norelease")
+	w.f.routes[API + "tags?per_page=100&page=1"] = {"status": 200, "data": [{"name": "pre-v1.0.0-beta.1"}]}
+	var r: Dictionary = await w.ak.add("pre", SRC, "", false)
+	check(not r.ok, "fails")
+	check(r.error.contains("no released version"), "error: " + str(r.error))
+	check(not FileAccess.file_exists(w.root + "/addonkit.cfg"), "no manifest written")
 
 
 func test_add_unmanaged_folder_needs_adopt() -> void:
@@ -781,3 +759,165 @@ func test_update_enables_new_transitive_dep() -> void:
 	check(after.contains(w.root + "/addons/extra/plugin.cfg"), "new transitive dep enabled")
 	check(not after.contains(w.root + "/addons/dialogue/plugin.cfg"), "disabled dialogue stays disabled")
 	check(after.contains(eb), "event-bus kept")
+
+
+func test_manage_plugins_off_leaves_project_alone() -> void:
+	var w := _world("mgoff")
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	var before := _text(pg)
+	w.ak.save_project_settings = true
+	w.ak.manage_plugins = false
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["x"]))
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "", false)
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "add ok " + str(r.error))
+	check_eq(_text(pg), before, "project.godot byte-identical")
+	check_eq(now, PackedStringArray(["x"]), "ProjectSettings unchanged")
+	check_eq(r.enable, PackedStringArray(["dialogue", "event-bus"]), "enable lists new addons")
+	check_eq(r.disable, PackedStringArray(), "disable empty")
+	check_eq(r.updated, PackedStringArray(), "updated empty")
+
+
+func test_before_remove_called_before_delete() -> void:
+	var w := _world("brm")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var seen := {"calls": 0, "names": PackedStringArray(), "existed": []}
+	var root: String = w.root
+	w.ak.before_remove = func(names: PackedStringArray) -> void:
+		seen.calls += 1
+		seen.names = names
+		for n in names:
+			seen.existed.append(DirAccess.dir_exists_absolute(root + "/addons/" + n))
+	_save_enabled()
+	var r: Dictionary = await w.ak.remove("dialogue")
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check_eq(seen.calls, 1, "called once")
+	check_eq(seen.names, PackedStringArray(["dialogue", "event-bus"]), "names")
+	check_eq(seen.existed, [true, true], "folders existed at call time")
+	check_eq(_installed(w, "dialogue"), "<none>", "deleted after")
+	check_eq(r.disable, PackedStringArray(["dialogue", "event-bus"]), "disable lists removed")
+
+
+func test_result_lists_updated() -> void:
+	var w := _world("updlist")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_save_enabled()
+	var r: Dictionary = await w.ak.update("dialogue")
+	_restore_enabled()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.updated, PackedStringArray(["dialogue"]), "updated")
+	check_eq(r.enable, PackedStringArray(), "enable empty")
+	check_eq(r.disable, PackedStringArray(), "disable empty")
+
+
+func _row(st: Dictionary, name: String) -> Dictionary:
+	for r in st.rows:
+		if r.name == name:
+			return r
+	return {}
+
+
+func test_status_empty_project() -> void:
+	var w := _world("st_empty")
+	var st: Dictionary = w.ak.status()
+	check(st.ok, "ok")
+	check_eq(st.rows.size(), 0, "no rows")
+	check_eq(w.f.calls.size(), 0, "no network")
+	check(not FileAccess.file_exists(w.root + "/addonkit.cfg"), "nothing written")
+
+
+func test_status_after_install() -> void:
+	var w := _world("st_inst")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "install ok " + str(r.error))
+	var calls: int = w.f.calls.size()
+	var st: Dictionary = w.ak.status()
+	check(st.ok, "ok")
+	check_eq(st.rows.size(), 2, "two rows")
+	check_eq(st.rows[0].name, "dialogue", "sorted: dialogue first")
+	var d := _row(st, "dialogue")
+	check_eq(d.range, "^1.0.0", "dialogue range")
+	check_eq(d.locked, "1.0.0", "dialogue locked (minimal version)")
+	check_eq(d.source, SRC, "dialogue source")
+	check_eq(d.state, "installed", "dialogue state")
+	check_eq(d.requested_by, PackedStringArray(), "dialogue requested_by drops <root>")
+	var e := _row(st, "event-bus")
+	check_eq(e.range, "", "transitive range empty")
+	check_eq(e.requested_by, PackedStringArray(["dialogue"]), "event-bus requested_by")
+	check_eq(e.state, "installed", "event-bus state")
+	check_eq(w.f.calls.size(), calls, "status makes no network calls")
+
+
+func test_status_missing_folder() -> void:
+	var w := _world("st_missing")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_rm_dir(w.root + "/addons/event-bus")
+	var st: Dictionary = w.ak.status()
+	check_eq(_row(st, "event-bus").state, "missing", "event-bus missing")
+	check_eq(_row(st, "dialogue").state, "installed", "dialogue installed")
+
+
+func _rm_dir(p: String) -> void:
+	_remove_recursive(ProjectSettings.globalize_path(p))
+
+
+func test_status_manifest_only() -> void:
+	var w := _world("st_manonly")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var st: Dictionary = w.ak.status()
+	check(st.ok, "ok")
+	check_eq(st.rows.size(), 1, "one row")
+	var d := _row(st, "dialogue")
+	check_eq(d.state, "needs install", "needs install")
+	check_eq(d.locked, "", "not locked")
+	check_eq(d.range, "^1.0.0", "range")
+	check_eq(d.source, SRC, "source from manifest")
+
+
+func test_status_unused_lock_entry() -> void:
+	var w := _world("st_unused")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	ConfigIO.remove_manifest_entry(w.root + "/addonkit.cfg", "dialogue")
+	var st: Dictionary = w.ak.status()
+	check_eq(_row(st, "dialogue").state, "unused", "dialogue unused")
+	check_eq(_row(st, "event-bus").state, "unused", "event-bus unused")
+
+
+func test_status_corrupt_lock() -> void:
+	var w := _world("st_corrupt")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var lf := FileAccess.open(w.root + "/addonkit.lock", FileAccess.WRITE)
+	lf.store_string("[dialogue]\nversion=\"1.0.0\"\n")
+	lf.close()
+	var lock := _text(w.root + "/addonkit.lock")
+	var st: Dictionary = w.ak.status()
+	check(not st.ok, "not ok")
+	check(String(st.error).contains("addonkit.lock"), "error mentions addonkit.lock: " + st.error)
+	check_eq(st.rows.size(), 0, "no rows")
+	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
+
+
+func test_enable_skips_addons_without_plugin_cfg() -> void:
+	# The archive locator only installs folders with a plugin.cfg, so a folder
+	# without one can only show up if it loses it mid-run; the enable list
+	# still only names addons whose <addons_root>/<n>/plugin.cfg exists, so the
+	# dock (which enables every listed name) and the CLI agree.
+	var w := _world("noplugincfg")
+	KitWorld.ghost_run(w)
+	w.ak.manage_plugins = false
+	var root: String = w.root
+	w.ak.before_remove = func(_names: PackedStringArray) -> void:
+		DirAccess.remove_absolute(root + "/addons/event-bus/plugin.cfg")
+	var r: Dictionary = await _install(w)
+	check(r.ok, "install ok " + str(r.error))
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus installed")
+	check_eq(r.enable, PackedStringArray(["dialogue"]), "enable skips the folder without plugin.cfg")
+	check_eq(r.disable, PackedStringArray(["ghost"]), "ghost removed")
