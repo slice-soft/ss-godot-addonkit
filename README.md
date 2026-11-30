@@ -53,7 +53,7 @@ godot --headless -s res://addons/addonkit/cli.gd -- install --frozen
 
 ## GitHub token
 
-Unauthenticated GitHub API calls are rate limited. Set the `GITHUB_TOKEN` environment variable (headless), or the editor setting `addonkit/github_token`. The token is only sent to `api.github.com` and is never stored in your project.
+Unauthenticated GitHub API calls are rate limited. Set the `GITHUB_TOKEN` environment variable (headless), or the editor setting `addonkit/github_token`. The token is only sent with GitHub API requests whose url starts with `https://api.github.com/`, never with downloads, and is never stored in your project. addonkit only fetches `https://` urls.
 
 ## Tests
 

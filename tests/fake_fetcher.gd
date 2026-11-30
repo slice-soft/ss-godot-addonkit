@@ -15,7 +15,7 @@ func _lookup(url: String) -> Dictionary:
 	var ok := status >= 200 and status < 300
 	var error := ""
 	if not ok:
-		error = HttpFetcher._error_for(status, HttpFetcher._host_of(url), url)
+		error = HttpFetcher._error_for(status, url)
 	return {"route": route, "status": status, "ok": ok, "error": error}
 
 

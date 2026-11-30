@@ -119,7 +119,7 @@ func test_lock_incomplete_errors() -> void:
 	check(not r.ok, "missing sha256 rejected")
 	check(r.error.contains("a") and r.error.contains("sha256"), "error names section and key")
 	check_eq(r.entries, {}, "entries empty on error")
-	_write(p, '[a]\nversion="1.0.0"\nsource="github:o/a"\ntag="v1.0.0"\nurl="u"\nsha256="s"\npath="x"\nrequested_by="<root>"\n')
+	_write(p, '[a]\nversion="1.0.0"\nsource="github:o/a"\ntag="v1.0.0"\nurl="https://example.com/a.zip"\nsha256="s"\npath="x"\nrequested_by="<root>"\n')
 	var r2 := ConfigIO.read_lock(p)
 	check(not r2.ok and r2.error.contains("requested_by"), "string requested_by rejected")
 
@@ -153,3 +153,12 @@ func test_manifest_bad_source_rejected() -> void:
 	var before := _read(p)
 	check_eq(ConfigIO.write_manifest_entry(p, "y", {"version": "^1.0.0"}), ERR_INVALID_PARAMETER, "missing source")
 	check_eq(_read(p), before, "file unchanged")
+
+
+func test_lock_url_must_be_https() -> void:
+	var p := tmp_dir("cfg_lock_https") + "/addonkit.lock"
+	for u in ["http://api.github.com?@127.0.0.1:8765/x", "http://codeload.github.com/o/a/zip/refs/tags/v1.0.0", "ftp://x/y.zip", "HTTPS://x/y.zip"]:
+		_write(p, '[a]\nversion="1.0.0"\nsource="github:o/a"\ntag="v1.0.0"\nurl="%s"\nsha256="s"\npath="x"\nrequested_by=["<root>"]\n' % u)
+		var r := ConfigIO.read_lock(p)
+		check(not r.ok, "url %s rejected" % u)
+		check(r.error.contains("[a]") and r.error.contains("url") and r.error.contains("https://"), "error names section, key and https: " + r.error)

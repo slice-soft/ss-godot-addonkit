@@ -65,7 +65,8 @@ func test_failed_download_leaves_previous_install() -> void:
 	var r: Dictionary = await s.inst.install_one("foo", URL, "", "", false, {"foo": {}})
 	check(not r.ok, "failed")
 	check(FileAccess.file_exists(s.root + "/foo/a.gd"), "v1 intact")
-	check(String(r.error).contains("GITHUB_TOKEN"), "token hint")
+	check(String(r.error).contains(URL + " returned 403"), "plain 403 names the url")
+	check(not String(r.error).contains("GITHUB_TOKEN"), "no token hint for a download")
 	check(String(r.error).begins_with("foo: download failed: "), "prefix")
 
 

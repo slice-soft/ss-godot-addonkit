@@ -111,6 +111,8 @@ static func read_lock(path: String) -> Dictionary:
 			if typeof(v) != TYPE_STRING:
 				return _lock_result(false, {}, "%s: [%s] key '%s' must be a string" % [path, section, k])
 			e[k] = v
+		if not String(e.url).begins_with("https://"):
+			return _lock_result(false, {}, "%s: [%s] key 'url' must start with https:// (got \"%s\")" % [path, section, e.url])
 		if not cfg.has_section_key(section, "requested_by"):
 			return _lock_result(false, {}, "%s: [%s] is missing key 'requested_by'" % [path, section])
 		var rb = cfg.get_value(section, "requested_by")

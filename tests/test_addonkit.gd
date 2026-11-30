@@ -439,6 +439,7 @@ func test_update_download_403_keeps_install() -> void:
 	w.f.routes[ASSET_URL] = {"status": 403}
 	var r: Dictionary = await w.ak.update()
 	check(not r.ok, "fails")
-	check(r.error.contains("GITHUB_TOKEN"), "token hint: " + r.error)
+	check(r.error.contains(ASSET_URL + " returned 403"), "plain 403 names the url: " + r.error)
+	check(not r.error.contains("GITHUB_TOKEN"), "no token hint for a download: " + r.error)
 	check_eq(_installed(w, "dialogue"), "1.0.0", "old folder intact")
 	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")

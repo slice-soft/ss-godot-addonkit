@@ -7,6 +7,37 @@ const FakeFetcher = preload("res://tests/fake_fetcher.gd")
 const API := "https://api.github.com/repos/o/r/releases"
 const CODELOAD := "https://codeload.github.com/o/r/zip/refs/tags/v1.0.0"
 
+## Urls that must never carry the token: every one either is not https or does
+## not literally start with https://api.github.com/.
+const NO_TOKEN_URLS := [
+	"http://api.github.com?@127.0.0.1:8765/x",
+	"https://api.github.com?@127.0.0.1:8765/x",
+	"http://api.github.com#@127.0.0.1:8765/x",
+	"https://api.github.com#@127.0.0.1:8765/x",
+	"http://api.github.com/repos/o/r/tags",
+	"https://user@api.github.com/repos/o/r/tags",
+	"https://api.github.com@127.0.0.1:8765/repos/o/r",
+	"https://api.github.com:443@127.0.0.1/repos/o/r",
+	"https://api.github.com.evil.example/repos/o/r",
+	"HTTPS://API.GITHUB.COM/repos/o/r/tags",
+	"https://API.github.com/repos/o/r/tags",
+	"HTTPS://api.github.com/repos/o/r/tags",
+	"https://codeload.github.com/o/r/zip/refs/tags/v1.0.0",
+]
+
+
+## Records the headers each request would send instead of touching the network.
+class CaptureFetcher:
+	extends "res://addons/addonkit/core/http_fetcher.gd"
+	var sent: Array = []
+
+	func _init(token: String) -> void:
+		super._init(null, token)
+
+	func _request(url: String, headers: PackedStringArray, timeout: float) -> Dictionary:
+		sent.append({"url": url, "headers": headers, "timeout": timeout})
+		return {"ok": true, "status": 200, "headers": {}, "body": "{}".to_utf8_buffer(), "error": ""}
+
 
 func test_base_not_implemented() -> void:
 	var f := Fetcher.new()
@@ -48,18 +79,55 @@ func test_fake_error_status() -> void:
 
 
 func test_http_headers() -> void:
-	var with_api := HttpFetcher._headers_for(API, "tok")
+	var with_api := HttpFetcher._json_headers(API, "tok")
 	check(with_api.has("Authorization: Bearer tok"), "api gets auth")
 	check(with_api.has("User-Agent: addonkit"), "api user agent")
 	check(with_api.has("Accept: application/vnd.github+json"), "api accept")
-	var other := HttpFetcher._headers_for(CODELOAD, "tok")
+	var other := HttpFetcher._json_headers(CODELOAD, "tok")
 	check(not _has_prefix(other, "Authorization"), "codeload gets no auth")
 	check(other.has("User-Agent: addonkit"), "codeload user agent")
 	check(not _has_prefix(other, "Accept"), "codeload no github accept")
-	var lookalike := HttpFetcher._headers_for("https://api.github.com.evil.example/x", "tok")
-	check(not _has_prefix(lookalike, "Authorization"), "lookalike host gets no auth")
-	var no_token := HttpFetcher._headers_for(API, "")
+	var no_token := HttpFetcher._json_headers(API, "")
 	check(not _has_prefix(no_token, "Authorization"), "no token no auth")
+	for u in NO_TOKEN_URLS:
+		check(not _has_prefix(HttpFetcher._json_headers(u, "tok"), "Authorization"), "no token for " + u)
+
+
+func test_get_json_sends_token_only_to_api_prefix() -> void:
+	var f := CaptureFetcher.new("tok")
+	var ok: Dictionary = await f.get_json(API)
+	check(ok.ok, "api json ok " + str(ok.error))
+	check_eq(f.sent.size(), 1, "api request sent")
+	check((f.sent[0].headers as PackedStringArray).has("Authorization: Bearer tok"), "api request carries token")
+	for u in NO_TOKEN_URLS:
+		f.sent.clear()
+		await f.get_json(u)
+		for s in f.sent:
+			check(not _has_prefix(s.headers, "Authorization"), "get_json sends no token to " + u)
+
+
+func test_get_bytes_never_sends_token() -> void:
+	var f := CaptureFetcher.new("tok")
+	for u in [API, CODELOAD] + NO_TOKEN_URLS:
+		f.sent.clear()
+		await f.get_bytes(u)
+		for s in f.sent:
+			check(not _has_prefix(s.headers, "Authorization"), "get_bytes sends no token to " + u)
+	f.sent.clear()
+	var r: Dictionary = await f.get_bytes(API)
+	check(r.ok, "https bytes request goes out")
+	check_eq(f.sent.size(), 1, "one bytes request")
+
+
+func test_non_https_rejected() -> void:
+	var f := CaptureFetcher.new("tok")
+	for u in ["http://api.github.com/repos/o/r/tags", "http://codeload.github.com/o/r/zip/refs/tags/v1", "ftp://x/y", "api.github.com/repos", "HTTPS://api.github.com/repos/o/r/tags"]:
+		f.sent.clear()
+		var j: Dictionary = await f.get_json(u)
+		check(not j.ok and j.error.contains(u) and j.error.contains("https://"), "get_json rejects %s: %s" % [u, j.error])
+		var b: Dictionary = await f.get_bytes(u)
+		check(not b.ok and b.error.contains(u) and b.error.contains("https://"), "get_bytes rejects %s: %s" % [u, b.error])
+		check_eq(f.sent.size(), 0, "nothing sent for " + u)
 
 
 func _has_prefix(headers: PackedStringArray, prefix: String) -> bool:
@@ -71,9 +139,9 @@ func _has_prefix(headers: PackedStringArray, prefix: String) -> bool:
 
 func test_rate_limit_message() -> void:
 	for status in [403, 429]:
-		var msg := HttpFetcher._error_for(status, "api.github.com")
+		var msg := HttpFetcher._error_for(status, API)
 		check(msg.contains("GITHUB_TOKEN"), "%d mentions env" % status)
 		check(msg.contains("addonkit/github_token"), "%d mentions setting" % status)
 		check(msg.to_lower().contains("rate limit"), "%d mentions rate limit" % status)
-	check_eq(HttpFetcher._error_for(404, "api.github.com", "https://u/x"), "https://u/x returned 404", "404 text")
-	check(HttpFetcher._error_for(500, "h").contains("500"), "other status in message")
+	check_eq(HttpFetcher._error_for(404, "https://u/x"), "https://u/x returned 404", "404 text")
+	check(HttpFetcher._error_for(500, "https://h/x").contains("500"), "other status in message")
