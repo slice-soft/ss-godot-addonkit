@@ -528,3 +528,20 @@ func test_phase2_failure_keeps_adopted_folder() -> void:
 	check(not r.ok, "fails")
 	check(r.error.contains("Kept from this run: dialogue 1.0.0."), "adopted addon is kept, not deleted: " + r.error)
 	check_eq(_installed(w, "dialogue"), "1.0.0", "adopted folder holds the new files")
+
+
+func test_invalid_dependency_name_from_upstream() -> void:
+	for bad in ["../evil", "a/b", ".."]:
+		var w := _world("baddep")
+		var top := "kit-dialogue-v1.0.0/"
+		w.f.routes[CODELOAD + "dialogue-v1.0.0"] = {"status": 200, "bytes": _zip(w.root + "_src/baddep.zip", {
+			top + "addons/dialogue/plugin.cfg": _plugin("dialogue", "[dependencies]\n%s={\"source\": \"github:acme/kit\", \"version\": \"*\"}\n" % bad),
+			top + "addons/dialogue/version.txt": "1.0.0",
+		})}
+		_manifest(w, {"dialogue": "^1.0.0"})
+		var r: Dictionary = await _install(w)
+		check(not r.ok, "%s: fails" % bad)
+		check(r.error.contains("dialogue@1.0.0") and r.error.contains("\"%s\"" % bad), "%s: names requester@version and the bad name: %s" % [bad, r.error])
+		check(r.error.contains("upstream"), "%s: points at the addon's plugin.cfg, not the user's files: %s" % [bad, r.error])
+		check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons")), "%s: no folder changed" % bad)
+		check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "%s: no lock" % bad)

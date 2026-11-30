@@ -6,6 +6,8 @@ extends RefCounted
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Archive = preload("res://addons/addonkit/core/archive.gd")
+const Installer = preload("res://addons/addonkit/core/installer.gd")
+const Semver = preload("res://addons/addonkit/core/semver.gd")
 
 var _source
 var _fetcher
@@ -13,6 +15,7 @@ var _cache_root: String
 var _urls: Dictionary = {} # name\nsource\nasset\ntag -> {ok, url, error}
 var _bytes: Dictionary = {} # url -> PackedByteArray (downloaded or read this command)
 var _from_disk: Dictionary = {} # url -> true when _bytes[url] came from the disk cache
+var _tag_versions: Dictionary = {} # name\ntag -> version string, for messages
 
 
 func _init(source, fetcher, cache_root: String = "user://addonkit/cache") -> void:
@@ -22,7 +25,11 @@ func _init(source, fetcher, cache_root: String = "user://addonkit/cache") -> voi
 
 
 func versions(name: String, spec: Dictionary) -> Dictionary:
-	return await _source.list_versions(name, spec)
+	var res: Dictionary = await _source.list_versions(name, spec)
+	if res.get("ok", false):
+		for v in res.versions:
+			_tag_versions[name + "\n" + str(v.tag)] = Semver.to_str(v.version)
+	return res
 
 
 ## Returns {ok, deps: {name: spec}, error} read from the addon's plugin.cfg at tag.
@@ -39,6 +46,10 @@ func deps_of(name: String, spec: Dictionary, tag: String) -> Dictionary:
 	var parsed := ConfigIO.read_deps_from_text(loc.plugin_cfg_text)
 	if not parsed.ok:
 		return {"ok": false, "deps": {}, "error": "%s %s: plugin.cfg: %s. Fix the addon's [dependencies] section upstream." % [name, tag, parsed.error]}
+	for dep in parsed.deps:
+		if not Installer.valid_name(dep):
+			return {"ok": false, "deps": {}, "error": "%s@%s: its plugin.cfg declares dependency \"%s\", which is not a valid addon name. Fix the addon's [dependencies] section upstream, or pin %s to another version." % [
+				name, _tag_versions.get(name + "\n" + tag, tag), dep, name]}
 	return {"ok": true, "deps": parsed.deps, "error": ""}
 
 
