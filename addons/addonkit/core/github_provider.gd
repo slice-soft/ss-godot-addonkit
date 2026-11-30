@@ -82,6 +82,7 @@ func bytes_for(url: String, expected_sha: String = "") -> Dictionary:
 			_bytes[url] = cached
 			_from_disk[url] = true
 			return _ok(cached, path)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	var res: Dictionary = await _fetcher.get_bytes(url)
 	if not res.ok:
 		return {"ok": false, "status": res.get("status", 0), "bytes": PackedByteArray(), "path": "", "error": res.error}
