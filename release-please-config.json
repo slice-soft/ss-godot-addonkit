@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    "addons/addonkit": {
+      "release-type": "simple",
+      "component": "addonkit",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": ["plugin.cfg"],
+      "pull-request-title-pattern": "chore(main): release ${version}",
+      "initial-version": "0.1.0"
+    }
+  }
+}

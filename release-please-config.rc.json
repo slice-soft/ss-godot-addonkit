@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    "addons/addonkit": {
+      "release-type": "simple",
+      "component": "addonkit",
+      "changelog-path": "CHANGELOG-rc.md",
+      "extra-files": ["plugin.cfg"],
+      "pull-request-title-pattern": "chore(release): release ${version}",
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "rc.1",
+      "initial-version": "0.1.0-rc.1"
+    }
+  }
+}
