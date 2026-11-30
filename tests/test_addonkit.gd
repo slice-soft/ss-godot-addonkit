@@ -689,3 +689,95 @@ func test_remove_deletes_folder_with_hidden_files() -> void:
 	_restore_enabled()
 	check(r.ok, "remove ok " + str(r.error))
 	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")), "dialogue folder gone")
+
+
+func _edit_lock(w: Dictionary, name: String, keys: Dictionary) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(w.root + "/addonkit.lock")
+	for k in keys:
+		cfg.set_value(name, k, keys[k])
+	cfg.save(w.root + "/addonkit.lock")
+
+
+func test_outdated_locked_prerelease_is_not_downgraded() -> void:
+	var w := _world("outdpre", ["dialogue-v2.0.0-rc.1"])
+	_manifest(w, {"dialogue": "^2.0.0-rc.1"})
+	var r: Dictionary = await _install(w)
+	check(r.ok and _lock(w).dialogue.version == "2.0.0-rc.1", "root locked at the prerelease " + str(r.error))
+	# A transitive dep locked at a prerelease the tag list has no release above.
+	_edit_lock(w, "event-bus", {"version": "0.2.0-rc.1", "tag": "event-bus-v0.2.0-rc.1"})
+	r = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "no no-op or downgrade lines")
+
+
+func test_outdated_missing_tag_is_not_downgraded() -> void:
+	var w := _world("outdmiss")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_edit_lock(w, "dialogue", {"version": "1.5.0", "tag": "dialogue-v1.5.0"})
+	_edit_lock(w, "event-bus", {"version": "0.1.5", "tag": "event-bus-v0.1.5"})
+	var r: Dictionary = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "a deleted upstream tag never suggests a downgrade")
+
+
+func test_outdated_reports_listing_failure_and_continues() -> void:
+	var w := _world("outdfail")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var cfg := ConfigFile.new()
+	cfg.load(w.root + "/addonkit.lock")
+	for k in cfg.get_section_keys("event-bus"):
+		cfg.set_value("aaa", k, cfg.get_value("event-bus", k))
+	cfg.set_value("aaa", "source", "github:acme/other")
+	cfg.save(w.root + "/addonkit.lock")
+	w.f.routes["https://api.github.com/repos/acme/other/tags?per_page=100&page=1"] = {"status": 500}
+	var r: Dictionary = await w.ak.outdated()
+	check(not r.ok, "fails overall")
+	check_eq(r.messages.size(), 2, "one line per addon: " + str(r.messages))
+	check(r.messages.size() == 2 and r.messages[0].begins_with("aaa: ") and r.messages[0].contains("500"), "names the failing addon first: " + str(r.messages))
+	check(r.messages.size() == 2 and r.messages[1] == "dialogue 1.0.0 -> 1.1.0", "keeps going: " + str(r.messages))
+	check(r.error.contains("aaa"), "error names it: " + r.error)
+
+
+func test_adopt_keeps_plugin_state() -> void:
+	var w := _world("adoptplug")
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.root + "/addons/event-bus"))
+	w.ak.save_project_settings = true
+	var before := _text(pg)
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg"]))
+	var r: Dictionary = await w.ak.add("event-bus", SRC, "^0.1.0", true)
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "adopt ok " + str(r.error))
+	check_eq(_text(pg), before, "project.godot untouched")
+	check_eq(now, PackedStringArray(["res://addons/user/plugin.cfg"]), "not enabled in memory")
+
+
+func test_update_enables_new_transitive_dep() -> void:
+	var w := _world("updnew", ["dialogue-v1.2.0", "extra-v1.0.0"])
+	var top := "kit-dialogue-v1.2.0/"
+	w.f.routes[CODELOAD + "dialogue-v1.2.0"] = {"status": 200, "bytes": _zip(w.root + "_src/d12.zip", {
+		top + "addons/dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS + "extra={\"source\": \"github:acme/kit\", \"version\": \"^1.0.0\"}\n"),
+		top + "addons/dialogue/version.txt": "1.2.0",
+		})}
+	w.f.routes[CODELOAD + "extra-v1.0.0"] = {"status": 200, "bytes": _zip(w.root + "_src/x.zip", {
+		"kit-extra-v1.0.0/addons/extra/plugin.cfg": _plugin("extra", ""),
+		})}
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	w.ak.save_project_settings = true
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var eb: String = w.root + "/addons/event-bus/plugin.cfg"
+	_project(w, ["res://addons/user/plugin.cfg", eb])
+	_save_enabled()
+	var r: Dictionary = await w.ak.update()
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "installed extra 1.0.0"), "update ok " + str(r.messages) + str(r.error))
+	var after := _text(pg)
+	check(after.contains(w.root + "/addons/extra/plugin.cfg"), "new transitive dep enabled")
+	check(not after.contains(w.root + "/addons/dialogue/plugin.cfg"), "disabled dialogue stays disabled")
+	check(after.contains(eb), "event-bus kept")

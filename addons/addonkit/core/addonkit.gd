@@ -10,8 +10,9 @@ extends RefCounted
 ##      before a folder changes
 ##   4. phase 2: swap each addon into place, then write the lock, remove
 ##      orphans, then enable the plugins of addons new to the lock in this run
-##      and drop the removed ones from editor_plugins/enabled (only that line of
-##      project.godot). Addons already in the lock, reinstalled or updated, keep
+##      (not an adopted folder) and drop the removed ones from
+##      editor_plugins/enabled (only that line of project.godot). Addons
+##      already in the lock (reinstalled or updated) and an adopted folder keep
 ##      whatever enabled state project.godot has.
 ##   5. after success, cached zips of urls no longer in the lock are pruned
 
@@ -157,6 +158,9 @@ func why(name: String) -> Dictionary:
 ## "name current -> wanted", wanted being the highest version its manifest
 ## range allows (latest for a transitive dependency), plus
 ## "(latest X, outside range R)" when a newer version exists beyond the range.
+## Never suggests a version below the locked one (a locked prerelease, or a
+## tag deleted upstream). An addon whose tags cannot be listed gets a
+## "name: error" line; the others are still reported and ok is false.
 func outdated() -> Dictionary:
 	var st := _load()
 	if not st.ok:
@@ -164,32 +168,45 @@ func outdated() -> Dictionary:
 	var provider = _provider()
 	var any := Semver.parse_range("*")
 	var msgs := PackedStringArray()
+	var failed := PackedStringArray()
 	for name in _sorted(st.lock):
 		var e: Dictionary = st.lock[name]
 		var spec: Dictionary = st.manifest[name] if st.manifest.has(name) else _transitive_spec(e)
 		var listed: Dictionary = await provider.versions(name, spec)
 		if not listed.get("ok", false):
-			return _fail(listed.get("error", "%s: could not list versions" % name), msgs)
+			var err := str(listed.get("error", "could not list versions"))
+			msgs.append(err if err.begins_with(name + ": ") else "%s: %s" % [name, err])
+			failed.append(name)
+			continue
 		var available: Array = listed.get("versions", [])
-		var latest_e := Resolver.highest(available, [any])
-		var latest: String = Semver.to_str(latest_e.version) if not latest_e.is_empty() else e.version
+		var current := Semver.parse(e.version)
 		var range_s := ""
-		var wanted := latest
+		var top := Resolver.highest(available, [any])
+		var wanted: Dictionary = top.get("version", {})
 		if st.manifest.has(name):
 			range_s = str(spec.get("version", "*"))
-			var wanted_e := Resolver.highest(available, [Semver.parse_range(range_s)])
-			wanted = Semver.to_str(wanted_e.version) if not wanted_e.is_empty() else e.version
-		if e.version == wanted and wanted == latest:
+			wanted = Resolver.highest(available, [Semver.parse_range(range_s)]).get("version", {})
+		if not _newer(wanted, current):
+			wanted = current
+		var latest: Dictionary = top.get("version", {})
+		if not _newer(latest, wanted):
+			latest = wanted
+		if not _newer(wanted, current) and not _newer(latest, current):
 			continue
-		var line := "%s %s -> %s" % [name, e.version, wanted]
-		var lv := Semver.parse(latest)
-		var wv := Semver.parse(wanted)
-		if lv.ok and wv.ok and Semver.compare(lv, wv) > 0:
-			line += " (latest %s, outside range %s)" % [latest, range_s]
+		var line := "%s %s -> %s" % [name, e.version, Semver.to_str(wanted)]
+		if _newer(latest, wanted):
+			line += " (latest %s, outside range %s)" % [Semver.to_str(latest), range_s]
 		msgs.append(line)
+	if not failed.is_empty():
+		return _fail("could not list versions for %s; check the source and network, then re-run `outdated`." % ", ".join(failed), msgs)
 	if msgs.is_empty():
 		msgs.append("all addons are up to date")
 	return {"ok": true, "messages": msgs, "error": ""}
+
+
+## True when a and b are parsed versions and a > b.
+static func _newer(a: Dictionary, b: Dictionary) -> bool:
+	return a.get("ok", false) and b.get("ok", false) and Semver.compare(a, b) > 0
 
 
 ## The spec a transitive lock entry was resolved with, as far as the lock
@@ -312,12 +329,13 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		removed.append(name)
 		msgs.append("removed %s" % name)
-	# Only addons new to the lock are enabled; addons the lock already managed
-	# keep whatever state project.godot gives them (the user may have disabled
-	# them, or a fresh clone already lists them).
+	# Only addons new to the lock whose folder did not exist before are enabled.
+	# Addons the lock already managed, and an adopted folder, keep whatever
+	# state project.godot gives them (the user may have disabled them, or a
+	# fresh clone already lists them).
 	var enable := PackedStringArray()
 	for name in todo:
-		if not old.has(name):
+		if not old.has(name) and name != adopt_name:
 			enable.append(name)
 	if not enable.is_empty() or not removed.is_empty():
 		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
