@@ -20,7 +20,7 @@ Official sources used:
 
 1. **No LICENSE file in the repo.** The guidelines require a license file with the license text and a copyright statement (year(s) and holder), shipped inside the downloaded asset, and the license chosen on the listing must match it. Decide the license, add `LICENSE` (or `LICENSE.md`), and include it in the zip. Recommended: also copy it inside `addons/addonkit/`, as the docs suggest for plugins.
 2. **Zip layout.** The guidelines say plugin assets "must use the `addons/asset_name/` layout". Our release zip has `addonkit/` at the root plus `README.md`, so it does not match literally. Options:
-   - Change the reusable workflow to produce `addons/addonkit/...` (plus LICENSE and README inside `addons/addonkit/`) for the store upload. Check that the dock self-update (which accepts release zips) still handles that layout, or build a second zip only for the store.
+   - Repack the release zip for the store only: `addons/addonkit/...` with LICENSE and README inside `addons/addonkit/`. Do **not** change `release-godot-addons.yml` in ss-pipeline for this: every Godot repo calls it through `@v0`. Self-update accepts both layouts (`addonkit/` and `addons/addonkit/`), so the store zip does not affect it.
    - Or ask in the tracker whether a root `addonkit/` folder is acceptable. **[UNVERIFIED]** How the editor integration extracts the zip (into `res://` or `res://addons/`) is not documented. The `addons/<name>/` layout is the safe choice.
 3. **Clean zip.** Remove `.gitignore`, `.gitattributes`, `.github`, `.DS_Store`, `__MACOSX`, `Thumbs.db`. Tests and `docs/` are not needed in the zip.
 
