@@ -4,6 +4,8 @@ extends RefCounted
 ## tests/fake_bridge.gd instead). Only this file and plugin.gd touch the editor.
 
 const TOKEN_SETTING := "addonkit/github_token"
+## Whether addonkit's self-update offers release candidates (default false).
+const INCLUDE_RC_SETTING := "addonkit/self_update_include_rc"
 ## Longest scan() waits for the filesystem before giving up.
 const SCAN_TIMEOUT := 30.0
 
@@ -48,6 +50,18 @@ func get_token() -> String:
 ## Stores the GitHub token in Editor Settings ("" clears it).
 func set_token(token: String) -> void:
 	EditorInterface.get_editor_settings().set_setting(TOKEN_SETTING, token)
+
+
+## True when the self-update should offer release candidates; false when unset.
+func get_include_rc() -> bool:
+	var es := EditorInterface.get_editor_settings()
+	if not es.has_setting(INCLUDE_RC_SETTING):
+		return false
+	return bool(es.get_setting(INCLUDE_RC_SETTING))
+
+
+func set_include_rc(on: bool) -> void:
+	EditorInterface.get_editor_settings().set_setting(INCLUDE_RC_SETTING, on)
 
 
 ## Rescans res:// and waits for filesystem_changed, at most SCAN_TIMEOUT

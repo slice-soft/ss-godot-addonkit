@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, release]
+
+permissions:
+  contents: read
+
+jobs:
+  test-4-3:
+    uses: slice-soft/ss-pipeline/.github/workflows/ci-godot.yml@v0
+    with:
+      godot-version: "4.3"
+      test-command: bash tests/run_all.sh && bash tests/editor_smoke.sh
+
+  test-4-7:
+    uses: slice-soft/ss-pipeline/.github/workflows/ci-godot.yml@v0
+    with:
+      godot-version: "4.7.2"
+      test-command: bash tests/run_all.sh && bash tests/editor_smoke.sh

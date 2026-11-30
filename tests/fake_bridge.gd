@@ -3,6 +3,7 @@ extends RefCounted
 ## dock/editor_bridge.gd). Records every call in order as [method, args].
 
 var token := ""
+var include_rc := false
 var scans := 0
 var restarts := 0
 ## name -> bool; set the starting state before a run.
@@ -21,6 +22,16 @@ func get_token() -> String:
 func set_token(value: String) -> void:
 	calls.append(["set_token", ["<redacted>"]])
 	token = value
+
+
+func get_include_rc() -> bool:
+	calls.append(["get_include_rc", []])
+	return include_rc
+
+
+func set_include_rc(on: bool) -> void:
+	calls.append(["set_include_rc", [on]])
+	include_rc = on
 
 
 func scan() -> void:

@@ -168,9 +168,13 @@ func test_apply_refuses_root_plugin_cfg() -> void:
 	await _refused(w, SelfWorld.zip_of(w.src, "root.zip", {
 		"plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
 		"version.txt": "0.2.0"}), "root-level plugin.cfg")
-	await _refused(w, SelfWorld.zip_of(w.src, "flat.zip", {
-		"addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
-		"addonkit/version.txt": "0.2.0"}), "addonkit/ without addons/")
+	await _refused(w, SelfWorld.zip_of(w.src, "otherdir.zip", {
+		"evil/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"evil/version.txt": "0.2.0",
+		"README.md": "addonkit"}), "plugin.cfg in a folder not named addonkit")
+	await _refused(w, SelfWorld.zip_of(w.src, "onetop.zip", {
+		"evil/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"evil/version.txt": "0.2.0"}), "single top folder not named addonkit")
 
 
 func test_apply_refuses_other_name_or_version() -> void:
@@ -185,6 +189,115 @@ func test_apply_refuses_other_name_or_version() -> void:
 	await _refused(w, SelfWorld.zip_of(w.src, "noversion.zip", {
 		top + "addons/addonkit/plugin.cfg": "[plugin]\nname=\"addonkit\"\n",
 		top + "addons/addonkit/version.txt": "?"}), "no version")
+
+
+## Points the v0.2.0 release at a release asset addonkit-v0.2.0.zip holding
+## `files` (the layout ss-pipeline's release-godot-addons builds).
+func _release_asset(w: Dictionary, files: Dictionary) -> String:
+	var url := "https://github.com/slice-soft/ss-godot-addonkit/releases/download/addonkit-v0.2.0/addonkit-v0.2.0.zip"
+	w.f.routes[SelfWorld.API + "releases/tags/addonkit-v0.2.0"] = {"status": 200, "data": {"assets": [
+		{"name": "addonkit-v0.2.0.zip", "browser_download_url": url}]}}
+	w.f.routes[url] = {"status": 200, "bytes": SelfWorld.zip_of(w.src, "asset.zip", files)}
+	return url
+
+
+func test_apply_release_asset_layout() -> void:
+	var w := SelfWorld.world(self, "asset")
+	var url := _release_asset(w, {
+		"addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"addonkit/plugin.gd": "extends EditorPlugin\n",
+		"addonkit/version.txt": "0.2.0",
+		"README.md": "addonkit"})
+	var r: Dictionary = await w.su.apply("0.2.0")
+	check_eq(r.ok, true, "ok " + str(r.error))
+	check_eq(w.f.byte_calls, [url] as Array[String], "downloaded the release asset")
+	check_eq(SelfUpdate.installed_version(w.addons), "0.2.0", "plugin.cfg version changed")
+	check_eq(SelfWorld.text(w.addons + "/addonkit/version.txt"), "0.2.0", "files replaced")
+	check(not FileAccess.file_exists(w.addons + "/addonkit/old_only.txt"), "old files gone (swap, not merge)")
+	check(not FileAccess.file_exists(w.addons + "/addonkit/README.md"), "the zip's README.md is not installed")
+	check_eq(_listing(w.addons), ["addonkit/"], "only addons/addonkit")
+	check_eq(SelfWorld.text(w.root + "/addonkit.cfg"), SelfWorld.CFG_TEXT, "addonkit.cfg byte-identical")
+	check_eq(SelfWorld.text(w.root + "/addonkit.lock"), SelfWorld.LOCK_TEXT, "addonkit.lock byte-identical")
+	check_eq(_listing(w.staging), [], "staging cleaned up")
+
+
+func test_apply_release_asset_wrong_version_refused() -> void:
+	var w := SelfWorld.world(self, "asset_ver")
+	_release_asset(w, {
+		"addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.1.5"),
+		"addonkit/version.txt": "0.1.5",
+		"README.md": "addonkit"})
+	var r: Dictionary = await w.su.apply("0.2.0")
+	check_eq(r.ok, false, "refused")
+	check(str(r.error).contains("the downloaded archive is not addonkit 0.2.0; nothing was changed."), "error text: " + str(r.error))
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "old plugin.cfg intact")
+	check_eq(SelfWorld.text(w.addons + "/addonkit/old_only.txt"), "only in 0.1.0", "old files intact")
+	check_eq(_listing(w.staging), [], "staging cleaned up")
+	# Another name in the release layout is refused too.
+	_release_asset(w, {
+		"addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0").replace("name=\"addonkit\"", "name=\"evil\""),
+		"README.md": "addonkit"})
+	r = await SelfWorld.make(w, w.f).apply("0.2.0")
+	check_eq(r.ok, false, "other name refused")
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "still intact")
+
+
+func test_apply_prefers_addons_addonkit() -> void:
+	# Both layouts in one archive: addons/addonkit/ is tried first.
+	var w := SelfWorld.world(self, "both")
+	_release_asset(w, {
+		"addons/addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"addons/addonkit/version.txt": "from addons/addonkit",
+		"addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"addonkit/version.txt": "from addonkit"})
+	var r: Dictionary = await w.su.apply("0.2.0")
+	check_eq(r.ok, true, "ok " + str(r.error))
+	check_eq(SelfWorld.text(w.addons + "/addonkit/version.txt"), "from addons/addonkit", "addons/addonkit wins")
+
+
+## Serves exactly `tags` from the tags listing.
+func _tags(w: Dictionary, tags: Array) -> void:
+	var listed := []
+	for t in tags:
+		listed.append({"name": t})
+	w.f.routes[SelfWorld.TAGS_URL] = {"status": 200, "data": listed}
+
+
+func test_check_include_rc_prefers_newer_rc() -> void:
+	var w := SelfWorld.world(self, "rc_newer")
+	_tags(w, ["addonkit-v2.1.1", "addonkit-v2.2.0-rc.1"])
+	var r: Dictionary = await w.su.check()
+	check_eq([r.ok, r.latest, r.newer], [true, "2.1.1", true], "default: stable only")
+	r = await SelfWorld.make(w, w.f).check(false)
+	check_eq([r.ok, r.latest, r.newer], [true, "2.1.1", true], "off: stable only")
+	r = await SelfWorld.make(w, w.f).check(true)
+	check_eq([r.ok, r.latest, r.newer], [true, "2.2.0-rc.1", true], "on: the newer rc")
+
+
+func test_check_include_rc_stable_beats_its_rc() -> void:
+	var w := SelfWorld.world(self, "rc_stable")
+	_tags(w, ["addonkit-v2.2.0-rc.1", "addonkit-v2.2.0"])
+	var r: Dictionary = await w.su.check(true)
+	check_eq([r.ok, r.latest], [true, "2.2.0"], "on: the stable outranks its rc")
+	r = await SelfWorld.make(w, w.f).check(false)
+	check_eq([r.ok, r.latest], [true, "2.2.0"], "off: the stable")
+
+
+func test_check_include_rc_only_rc() -> void:
+	var w := SelfWorld.world(self, "rc_only")
+	_tags(w, ["addonkit-v1.0.0-rc.1"])
+	var r: Dictionary = await w.su.check(true)
+	check_eq([r.ok, r.latest, r.newer], [true, "1.0.0-rc.1", true], "on: an rc alone is offered")
+	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("1.0.0-rc.1"))
+	r = await SelfWorld.make(w, w.f).check(true)
+	check_eq([r.ok, r.latest, r.newer], [true, "1.0.0-rc.1", false], "on: same rc installed is up to date")
+
+
+func test_apply_rc_version() -> void:
+	var w := SelfWorld.world(self, "rc_apply")
+	var r: Dictionary = await w.su.apply("0.3.0-rc.1")
+	check_eq(r.ok, true, "ok " + str(r.error))
+	check_eq(SelfUpdate.installed_version(w.addons), "0.3.0-rc.1", "rc installed")
 
 
 # --- controller -------------------------------------------------------------------
@@ -292,3 +405,22 @@ func test_controller_without_self_updater() -> void:
 	check_eq(r.ok, false, "apply refused")
 	check_eq(logs.size(), 2, "both logged")
 	check_eq(ctl.busy, false, "not busy")
+
+
+func test_controller_check_uses_include_rc() -> void:
+	var t := _ctl("c_rc")
+	check_eq(t.ctl.include_rc(), false, "off by default")
+	var r: Dictionary = await t.ctl.check_self_update()
+	check_eq(r.latest, "0.2.0", "off: stable only")
+	t.ctl.set_include_rc(true)
+	check_eq(t.bridge.include_rc, true, "set_include_rc reaches the bridge")
+	check_eq(t.ctl.include_rc(), true, "include_rc reads the bridge")
+	check_eq(t.logs[-1], ["Release candidates included in addonkit updates.", false], "on logged")
+	r = await t.ctl.check_self_update()
+	check_eq(r.latest, "0.3.0-rc.1", "on: the rc")
+	check(t.bridge.calls.has(["get_include_rc", []]), "check reads the bridge flag")
+	t.ctl.set_include_rc(false)
+	check_eq(t.bridge.include_rc, false, "off reaches the bridge")
+	check_eq(t.logs[-1], ["Only stable addonkit releases are offered.", false], "off logged")
+	r = await t.ctl.check_self_update()
+	check_eq(r.latest, "0.2.0", "off again: stable only")
