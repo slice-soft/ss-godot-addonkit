@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs every tests/test_*.gd headlessly. Usage: GODOT=/path/to/godot bash tests/run_all.sh
+cd "$(dirname "$0")/.." || exit 1
+GODOT="${GODOT:-godot}"
+
+if [ ! -d .godot ]; then
+	"$GODOT" --headless --path . --import >/dev/null 2>&1 || true
+fi
+
+fail=0
+summary=""
+for f in tests/test_*.gd; do
+	name="$(basename "$f")"
+	out="$("$GODOT" --headless --path . -s "res://tests/$name" 2>&1)"
+	code=$?
+	echo "$out"
+	last="$(echo "$out" | grep '^RESULT:' | tail -n 1)"
+	if [ $code -ne 0 ] || [[ "$last" != "RESULT: PASS"* ]]; then
+		fail=1
+		summary+="$name ... FAILED (exit $code) ${last:-no RESULT line}"$'\n'
+	else
+		summary+="$name ... $last"$'\n'
+	fi
+done
+
+echo "----- summary -----"
+printf '%s' "$summary"
+exit $fail

@@ -1,0 +1,28 @@
+name: tests
+
+on:
+  pull_request:
+    branches: [release, main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        godot: ["4.3-stable", "4.7.2-stable"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot ${{ matrix.godot }}
+        run: |
+          v="${{ matrix.godot }}"
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${v}/Godot_v${v}_linux.x86_64.zip"
+          unzip -q godot.zip -d "$RUNNER_TEMP/godot"
+          bin="$RUNNER_TEMP/godot/Godot_v${v}_linux.x86_64"
+          chmod +x "$bin"
+          echo "GODOT=$bin" >> "$GITHUB_ENV"
+      - name: Import project
+        run: '"$GODOT" --headless --path . --import || true'
+      - name: Run tests
+        run: bash tests/run_all.sh
