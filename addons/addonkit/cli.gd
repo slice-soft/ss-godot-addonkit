@@ -19,7 +19,7 @@ Commands:
   update [name]                                   update one or all addons within their ranges
   remove <name>                                   remove an addon
   why <name>                                      show what requires an addon
-  outdated                                        list addons with newer versions
+  outdated                                        list newer versions (reads tags, downloads nothing)
   help                                            show this text
 
 Set GITHUB_TOKEN to raise the GitHub API rate limit (it is only used to list

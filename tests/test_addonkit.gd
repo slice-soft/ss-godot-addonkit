@@ -228,13 +228,33 @@ func test_outdated() -> void:
 	_manifest(w, {"dialogue": "^1.0.0"})
 	await _install(w)
 	var before := _text(w.root + "/addonkit.lock")
+	w.f.byte_calls.clear()
 	var r: Dictionary = await w.ak.outdated()
 	check(r.ok, "ok " + str(r.error))
 	check_eq(r.messages, PackedStringArray(["dialogue 1.0.0 -> 1.1.0"]), "dialogue outdated")
+	check_eq(w.f.byte_calls.size(), 0, "outdated downloads nothing")
 	check_eq(_text(w.root + "/addonkit.lock"), before, "read-only")
 	await w.ak.update()
 	r = await w.ak.outdated()
 	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "up to date")
+
+
+func test_outdated_reads_tags_only() -> void:
+	var w := _world("outdtags", ["dialogue-v2.0.0", "event-bus-v0.1.1"])
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	# Drop every archive so a download would fail the command.
+	for url in w.f.routes.keys():
+		if not String(url).begins_with(API):
+			w.f.routes.erase(url)
+	Installer.remove_tree(w.ak.cache_root)
+	w.f.byte_calls.clear()
+	var r: Dictionary = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray([
+		"dialogue 1.0.0 -> 1.1.0 (latest 2.0.0, outside range ^1.0.0)",
+		"event-bus 0.1.0 -> 0.1.1"]), "wanted, latest and transitive lines")
+	check_eq(w.f.byte_calls.size(), 0, "zero downloads")
 
 
 func test_frozen_rejects_checksum_mismatch() -> void:

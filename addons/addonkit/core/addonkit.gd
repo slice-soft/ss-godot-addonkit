@@ -152,22 +152,54 @@ func why(name: String) -> Dictionary:
 	return {"ok": true, "messages": LockPlan.why_paths(st.lock, name), "error": ""}
 
 
+## Reads only tag lists (no archive downloads). For each locked addon:
+## "name current -> wanted", wanted being the highest version its manifest
+## range allows (latest for a transitive dependency), plus
+## "(latest X, outside range R)" when a newer version exists beyond the range.
 func outdated() -> Dictionary:
 	var st := _load()
 	if not st.ok:
 		return _fail(st.error)
-	var res: Dictionary = await Resolver.new().resolve(st.manifest, _provider(), "latest")
-	if not res.ok:
-		return _fail(res.error)
+	var provider = _provider()
+	var any := Semver.parse_range("*")
 	var msgs := PackedStringArray()
 	for name in _sorted(st.lock):
-		if res.picks.has(name):
-			var latest := Semver.to_str(res.picks[name].version)
-			if latest != st.lock[name].version:
-				msgs.append("%s %s -> %s" % [name, st.lock[name].version, latest])
+		var e: Dictionary = st.lock[name]
+		var spec: Dictionary = st.manifest[name] if st.manifest.has(name) else _transitive_spec(e)
+		var listed: Dictionary = await provider.versions(name, spec)
+		if not listed.get("ok", false):
+			return _fail(listed.get("error", "%s: could not list versions" % name), msgs)
+		var available: Array = listed.get("versions", [])
+		var latest_e := Resolver.highest(available, [any])
+		var latest: String = Semver.to_str(latest_e.version) if not latest_e.is_empty() else e.version
+		var range_s := ""
+		var wanted := latest
+		if st.manifest.has(name):
+			range_s = str(spec.get("version", "*"))
+			var wanted_e := Resolver.highest(available, [Semver.parse_range(range_s)])
+			wanted = Semver.to_str(wanted_e.version) if not wanted_e.is_empty() else e.version
+		if e.version == wanted and wanted == latest:
+			continue
+		var line := "%s %s -> %s" % [name, e.version, wanted]
+		var lv := Semver.parse(latest)
+		var wv := Semver.parse(wanted)
+		if lv.ok and wv.ok and Semver.compare(lv, wv) > 0:
+			line += " (latest %s, outside range %s)" % [latest, range_s]
+		msgs.append(line)
 	if msgs.is_empty():
 		msgs.append("all addons are up to date")
 	return {"ok": true, "messages": msgs, "error": ""}
+
+
+## The spec a transitive lock entry was resolved with, as far as the lock
+## records it: its source, and the tag prefix its locked tag implies.
+static func _transitive_spec(e: Dictionary) -> Dictionary:
+	var spec := {"source": e.source}
+	var tag: String = e.tag
+	var version: String = e.version
+	if tag.ends_with(version) and tag.length() > version.length():
+		spec["tag_prefix"] = tag.substr(0, tag.length() - version.length())
+	return spec
 
 
 # --- shared flow ------------------------------------------------------------
