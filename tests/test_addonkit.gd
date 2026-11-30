@@ -331,6 +331,23 @@ func test_add_installs_and_failure_restores_manifest() -> void:
 	check_eq(_text(w.root + "/addonkit.cfg"), man, "manifest untouched by rejects")
 
 
+func test_add_without_range_uses_latest() -> void:
+	var w := _world("add_latest")
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "", false)
+	check(r.ok, "add ok " + str(r.error))
+	check_eq(ConfigIO.read_deps(w.root + "/addonkit.cfg").deps.dialogue.version, "^1.1.0", "manifest locks ^latest")
+	check_eq(_installed(w, "dialogue"), "1.1.0", "latest installed")
+
+
+func test_add_without_range_no_release() -> void:
+	var w := _world("add_norelease")
+	w.f.routes[API + "tags?per_page=100&page=1"] = {"status": 200, "data": [{"name": "pre-v1.0.0-beta.1"}]}
+	var r: Dictionary = await w.ak.add("pre", SRC, "", false)
+	check(not r.ok, "fails")
+	check(r.error.contains("no released version"), "error: " + str(r.error))
+	check(not FileAccess.file_exists(w.root + "/addonkit.cfg"), "no manifest written")
+
+
 func test_add_unmanaged_folder_needs_adopt() -> void:
 	var w := _world("adopt")
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.root + "/addons/event-bus"))

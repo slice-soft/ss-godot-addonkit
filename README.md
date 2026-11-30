@@ -34,7 +34,7 @@ godot --headless -s res://addons/addonkit/cli.gd -- <command>
 | Command | What it does |
 | --- | --- |
 | `install [--frozen]` | Install everything in `addonkit.cfg`, following `addonkit.lock` when it is up to date. |
-| `add <name> <github:owner/repo> [range] [--adopt]` | Add a dependency (range defaults to `*`). `--adopt` takes over an addon folder that already exists. |
+| `add <name> <github:owner/repo> [range] [--adopt]` | Add a dependency (range defaults to `^latest`: the newest release). `--adopt` takes over an addon folder that already exists. |
 | `update [name]` | Move one addon, or all, to the newest version their ranges allow. |
 | `remove <name>` | Remove an addon and any dependencies nothing else needs. |
 | `why <name>` | Show what requires an addon. |

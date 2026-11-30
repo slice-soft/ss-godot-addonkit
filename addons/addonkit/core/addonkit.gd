@@ -70,7 +70,7 @@ func add(name: String, source: String, range_str: String, adopt: bool) -> Dictio
 		return _fail("\"%s\": not a valid addon name; use a plain folder name such as my-addon." % name)
 	if not ConfigIO.parse_source(source).ok:
 		return _fail("%s: invalid source '%s'; use github:<owner>/<repo>." % [name, source])
-	if not Semver.parse_range(range_str).ok:
+	if range_str != "" and not Semver.parse_range(range_str).ok:
 		return _fail("%s: invalid version range '%s'; use ^X.Y.Z, ~X.Y.Z, =X.Y.Z or *." % [name, range_str])
 	var st := _load()
 	if not st.ok:
@@ -80,6 +80,14 @@ func add(name: String, source: String, range_str: String, adopt: bool) -> Dictio
 	if str(prev.get("source", "")) == source:
 		spec = prev.duplicate()
 	spec["source"] = source
+	if range_str == "":
+		var listed: Dictionary = await _provider().versions(name, spec)
+		if not listed.get("ok", false):
+			return _fail("%s: %s" % [name, str(listed.get("error", "could not list versions"))])
+		var best: Dictionary = Resolver.highest(listed.get("versions", []), [Semver.parse_range("*")])
+		if best.is_empty():
+			return _fail("%s: no released version found in %s; pass a range explicitly." % [name, source])
+		range_str = "^" + Semver.to_str(best.version)
 	spec["version"] = range_str
 	var saved = _save_manifest()
 	var err := ConfigIO.write_manifest_entry(manifest_path, name, spec)
