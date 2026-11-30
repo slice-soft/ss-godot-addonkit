@@ -3,7 +3,8 @@ extends RefCounted
 ## facade and does the editor follow-up through an injected bridge.
 ##
 ## Bridge contract (duck-typed; dock/editor_bridge.gd in the editor, a fake in
-## tests): get_token() -> String, set_token(token), scan() (awaitable),
+## tests): get_token() -> String, set_token(token), get_include_rc() -> bool,
+## set_include_rc(on), scan() (awaitable),
 ## is_plugin_enabled(name), set_plugin_enabled(name, on), restart_editor().
 ##
 ## The kit runs with manage_plugins = false: plugins are enabled and disabled
@@ -65,6 +66,18 @@ func set_token(token: String) -> void:
 	var t := token.strip_edges()
 	_bridge.set_token(t)
 	log_line.emit("GitHub token saved in Editor Settings." if t != "" else "GitHub token cleared.", false)
+
+
+## True when addonkit's self-update offers release candidates too (the
+## addonkit/self_update_include_rc editor setting).
+func include_rc() -> bool:
+	return bool(_bridge.get_include_rc())
+
+
+## Stores whether the self-update offers release candidates, through the bridge.
+func set_include_rc(on: bool) -> void:
+	_bridge.set_include_rc(on)
+	log_line.emit("Release candidates included in addonkit updates." if on else "Only stable addonkit releases are offered.", false)
 
 
 func _token() -> String:
@@ -157,8 +170,9 @@ func self_version() -> String:
 	return _make_self_updater.call("").current()
 
 
-## Looks for a newer addonkit release. Returns the updater's check() result
-## ({ok, error, current, latest, newer}); never installs anything.
+## Looks for a newer addonkit release (release candidates too when the bridge
+## says so). Returns the updater's check() result ({ok, error, current,
+## latest, newer}); never installs anything.
 func check_self_update() -> Dictionary:
 	if busy:
 		return _self_result("busy")
@@ -166,7 +180,7 @@ func check_self_update() -> Dictionary:
 		return _self_refuse(NO_SELF_UPDATER)
 	var su = _new_self_updater()
 	_set_busy(true)
-	var r: Dictionary = await su.check()
+	var r: Dictionary = await su.check(include_rc())
 	if not r.get("ok", false):
 		log_line.emit(str(r.get("error", "")), true)
 	elif r.get("newer", false):

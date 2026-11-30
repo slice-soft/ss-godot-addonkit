@@ -13,7 +13,7 @@ const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const SRC := KitWorld.SRC
 const HINT := "No addons yet. Use Add to install one from GitHub."
 const ACTIONS := ["InstallButton", "UpdateAllButton", "OutdatedButton", "AddButton", "RefreshButton",
-	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton", "CheckSelfButton", "SelfUpdateButton", "TokenButton"]
+	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton", "CheckSelfButton", "SelfUpdateButton", "TokenButton", "IncludeRcCheck"]
 
 
 ## {w, bridge, ctl}; the dock is not built yet (see _dock).
@@ -371,4 +371,53 @@ func test_token_button_set_at_start() -> void:
 	t.bridge.token = "tok"
 	var dock: Control = await _dock(t)
 	check_eq(_n(dock, "TokenButton").text, "GitHub token: set", "set from the start")
+	dock.free()
+
+
+func test_include_rc_check_and_dialog() -> void:
+	var t := _world("dv_rc")
+	var dock: Control = await _dock(t)
+	var box: CheckBox = _n(dock, "IncludeRcCheck")
+	check(box is CheckBox, "IncludeRcCheck is a CheckBox")
+	check_eq(box.get_parent().name, StringName("SelfUpdateBar"), "IncludeRcCheck sits in the footer")
+	check_eq(box.text, "Include release candidates", "text")
+	check_eq(box.button_pressed, false, "off by default")
+	var dlg: ConfirmationDialog = _n(dock, "IncludeRcDialog")
+	check(dlg is ConfirmationDialog, "IncludeRcDialog is a ConfirmationDialog")
+	# Turning it on asks first; cancel leaves it off.
+	box.button_pressed = true
+	await process_frame
+	check_eq(dlg.visible, true, "turning on opens the dialog")
+	check_eq(dlg.dialog_text, "Release candidates are previews of the next addonkit version. They are tested less than stable releases and may break the dock. Include them in updates?", "warning text")
+	check_eq(t.bridge.include_rc, false, "not on before confirming")
+	dlg.canceled.emit()
+	dlg.hide()
+	check_eq(box.button_pressed, false, "cancel: unchecked")
+	check_eq(t.bridge.include_rc, false, "cancel: still off")
+	# Confirm turns it on.
+	box.button_pressed = true
+	await process_frame
+	check_eq(dlg.visible, true, "dialog again")
+	dlg.confirmed.emit()
+	dlg.hide()
+	check_eq(box.button_pressed, true, "confirm: checked")
+	check_eq(t.bridge.include_rc, true, "confirm: on")
+	check(_n(dock, "Log").get_parsed_text().contains("Release candidates included in addonkit updates."), "on logged")
+	# Turning it off needs no confirmation.
+	box.button_pressed = false
+	await process_frame
+	check_eq(dlg.visible, false, "no dialog when turning off")
+	check_eq(t.bridge.include_rc, false, "off at once")
+	check(_n(dock, "Log").get_parsed_text().contains("Only stable addonkit releases are offered."), "off logged")
+	dock.free()
+
+
+func test_include_rc_check_reflects_setting() -> void:
+	var t := _world("dv_rc_set")
+	t.bridge.include_rc = true
+	var dock: Control = await _dock(t)
+	var box: CheckBox = _n(dock, "IncludeRcCheck")
+	check_eq(box.button_pressed, true, "checked from the start")
+	check_eq(_n(dock, "IncludeRcDialog").visible, false, "no dialog for the stored state")
+	check_eq(t.bridge.calls.filter(func(c): return c[0] == "set_include_rc"), [], "showing the state writes nothing")
 	dock.free()

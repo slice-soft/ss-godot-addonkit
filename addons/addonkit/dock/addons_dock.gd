@@ -15,6 +15,8 @@ const TOKEN_SET_TEXT := "GitHub token: set"
 const TOKEN_UNSET_TEXT := "GitHub token: not set"
 const TOKEN_HELP := "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. It needs no permissions: create a classic token with no scopes selected. It is stored in Editor Settings on this computer, never in the project."
 const TOKEN_URL := "https://github.com/settings/tokens/new?description=addonkit&scopes="
+const INCLUDE_RC_TEXT := "Include release candidates"
+const INCLUDE_RC_WARNING := "Release candidates are previews of the next addonkit version. They are tested less than stable releases and may break the dock. Include them in updates?"
 const SELF_DIALOG_TEXT := "Update addonkit from %s to %s? Its folder res://addons/addonkit is replaced (addonkit.cfg and addonkit.lock are not touched); restart the editor afterwards."
 
 var _ctl
@@ -50,6 +52,8 @@ var _self_update_dialog: ConfirmationDialog
 var _token_button: Button
 var _token_dialog: ConfirmationDialog
 var _token_edit: LineEdit
+var _include_rc_check: CheckBox
+var _include_rc_dialog: ConfirmationDialog
 
 
 func _init() -> void:
@@ -67,6 +71,7 @@ func setup(controller) -> void:
 	_busy = _ctl.busy
 	_show_version(_ctl.self_version())
 	_show_token()
+	_include_rc_check.set_pressed_no_signal(_ctl.include_rc())
 	_update_buttons()
 	_refresh()
 
@@ -195,7 +200,26 @@ func _build_self_update_bar() -> void:
 	_self_update_dialog.title = "Update addonkit"
 	_self_update_dialog.confirmed.connect(_on_self_update_confirmed)
 	add_child(_self_update_dialog)
+	_build_include_rc(bar)
 	_build_token(bar)
+
+
+## The footer's release-candidate opt-in. Turning it on asks first (with a
+## warning); turning it off does not.
+func _build_include_rc(bar: HBoxContainer) -> void:
+	_include_rc_check = CheckBox.new()
+	_include_rc_check.name = "IncludeRcCheck"
+	_include_rc_check.text = INCLUDE_RC_TEXT
+	_include_rc_check.tooltip_text = "Also offer addonkit release candidates (previews) when checking for updates."
+	_include_rc_check.toggled.connect(_on_include_rc_toggled)
+	bar.add_child(_include_rc_check)
+	_include_rc_dialog = ConfirmationDialog.new()
+	_include_rc_dialog.name = "IncludeRcDialog"
+	_include_rc_dialog.title = "Include release candidates"
+	_include_rc_dialog.dialog_text = INCLUDE_RC_WARNING
+	_include_rc_dialog.dialog_autowrap = true
+	_include_rc_dialog.confirmed.connect(_on_include_rc_confirmed)
+	add_child(_include_rc_dialog)
 
 
 ## The footer's token button and its dialog (explanation, link to create a
@@ -426,6 +450,26 @@ func _on_self_update_confirmed() -> void:
 	_show_version(_ctl.self_version())
 
 
+## Turning on stays unchecked until the dialog is confirmed (cancel or close
+## leaves it off); turning off applies at once.
+func _on_include_rc_toggled(on: bool) -> void:
+	if _ctl == null or _busy:
+		_include_rc_check.set_pressed_no_signal(not on)
+		return
+	if on:
+		_include_rc_check.set_pressed_no_signal(false)
+		_include_rc_dialog.popup_centered(Vector2i(420, 0))
+	else:
+		_ctl.set_include_rc(false)
+
+
+func _on_include_rc_confirmed() -> void:
+	if _ctl == null:
+		return
+	_ctl.set_include_rc(true)
+	_include_rc_check.set_pressed_no_signal(true)
+
+
 func _on_token() -> void:
 	if _ctl == null or _busy:
 		return
@@ -467,7 +511,7 @@ func _update_buttons() -> void:
 		b.disabled = _busy
 	for b in _row_buttons:
 		b.disabled = _busy or none
-	for b in [_restart_button, _check_self_button, _self_update_button, _token_button]:
+	for b in [_restart_button, _check_self_button, _self_update_button, _token_button, _include_rc_check]:
 		if b != null:
 			b.disabled = _busy
 

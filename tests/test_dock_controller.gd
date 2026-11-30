@@ -392,3 +392,15 @@ func test_env_token_feeds_kit() -> void:
 	t.ctl.env_token = func() -> String: return " from-env "
 	t.ctl.refresh()
 	check_eq(t.tokens, ["from-env"], "kit gets the injected env token")
+
+
+func test_set_include_rc_reaches_bridge() -> void:
+	var t := _setup("dc_rc")
+	check_eq(t.ctl.include_rc(), false, "off by default")
+	t.ctl.set_include_rc(true)
+	check_eq(t.bridge.include_rc, true, "on through the bridge")
+	check_eq(t.ctl.include_rc(), true, "read back")
+	check_eq(t.logs, [["Release candidates included in addonkit updates.", false]], "on logged")
+	t.ctl.set_include_rc(false)
+	check_eq(t.bridge.include_rc, false, "off through the bridge")
+	check_eq(t.logs[-1], ["Only stable addonkit releases are offered.", false], "off logged")

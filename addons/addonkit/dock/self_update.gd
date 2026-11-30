@@ -12,8 +12,12 @@ const Semver = preload("res://addons/addonkit/core/semver.gd")
 
 const SOURCE := "github:slice-soft/ss-godot-addonkit"
 const NAME := "addonkit"
-## The only folder of a release archive the self-update installs from.
+## The folders of a release archive the self-update installs from, in the
+## order tried: addons/addonkit (a tag's source archive) and addonkit (the
+## release asset addonkit-v<version>.zip). Each may sit under the archive's
+## single top folder.
 const PATH_HINT := "addons/addonkit"
+const ASSET_HINT := "addonkit"
 const NOT_ADDONKIT := "addonkit self-update failed: the downloaded archive is not addonkit %s; nothing was changed."
 
 var _fetcher
@@ -41,10 +45,12 @@ func current() -> String:
 
 
 ## {ok, error, current, latest, newer}: latest is the highest release that is
-## not a prerelease ("" when there is none); newer when latest > current, or
-## when a latest exists and the installed version is missing or does not parse
-## (the update is offered rather than claiming addonkit is up to date).
-func check() -> Dictionary:
+## not a prerelease ("" when there is none), or with include_rc the highest of
+## all releases, prereleases included (by semver order, so 2.2.0 outranks
+## 2.2.0-rc.1); newer when latest > current, or when a latest exists and the
+## installed version is missing or does not parse (the update is offered
+## rather than claiming addonkit is up to date).
+func check(include_rc: bool = false) -> Dictionary:
 	var cur := current()
 	var out := {"ok": false, "error": "", "current": cur, "latest": "", "newer": false}
 	var listed := await _releases()
@@ -52,7 +58,9 @@ func check() -> Dictionary:
 		out.error = listed.error
 		return out
 	out.ok = true
-	var best := Resolver.highest(listed.versions, [Semver.parse_range("*")])
+	# "*" never matches a prerelease, so the stable-only pick stays the
+	# resolver's; with include_rc every listed version competes.
+	var best := Resolver.highest(listed.versions, [] if include_rc else [Semver.parse_range("*")])
 	if best.is_empty():
 		return out
 	out.latest = Semver.to_str(best.version)
@@ -80,16 +88,31 @@ func apply(version: String) -> Dictionary:
 	if not dl.ok:
 		return _failed(dl.error)
 	var inst := Installer.new(_fetcher, _addons_root, _staging_root)
-	# adopt: the folder is ours, and it is never in the lock. Strict path: only
-	# addons/addonkit of the archive, and only when its plugin.cfg says it is
-	# addonkit at exactly the requested version (checked before the swap).
-	var r: Dictionary = await inst.install_one(NAME, dl.url, "", PATH_HINT, true, {},
-		func(loc: Dictionary) -> String: return "" if is_addonkit(str(loc.plugin_cfg_text), want) else "not addonkit")
+	# adopt: the folder is ours, and it is never in the lock. No path hint, so
+	# the archive is searched at addons/addonkit, then addonkit, then its root
+	# (one download); the verify callback keeps only the first two
+	# (is_addonkit_folder) and only when plugin.cfg says it is addonkit at
+	# exactly the requested version (checked before the swap).
+	var r: Dictionary = await inst.install_one(NAME, dl.url, "", "", true, {},
+		func(loc: Dictionary) -> String:
+			return "" if is_addonkit_folder(str(loc.prefix)) and is_addonkit(str(loc.plugin_cfg_text), want) else "not addonkit")
 	if r.get("rejected", false):
 		return {"ok": false, "error": NOT_ADDONKIT % Semver.to_str(want)}
 	if not r.ok:
 		return _failed(r.error)
 	return {"ok": true, "error": ""}
+
+
+## True when an archive folder prefix (as Archive.locate returns it) is
+## PATH_HINT or ASSET_HINT, at the archive root or under one top folder.
+static func is_addonkit_folder(prefix: String) -> bool:
+	for hint in [PATH_HINT, ASSET_HINT]:
+		var tail: String = hint + "/"
+		if prefix == tail:
+			return true
+		if prefix.ends_with("/" + tail) and not prefix.trim_suffix(tail).trim_suffix("/").contains("/"):
+			return true
+	return false
 
 
 ## True when plugin.cfg text has [plugin] name "addonkit" and version `want`.

@@ -1,6 +1,7 @@
 @tool
 extends EditorPlugin
-## Adds the "Addons" dock and registers the GitHub token editor setting.
+## Adds the "Addons" dock and registers its editor settings (the GitHub token
+## and the self-update's release-candidate opt-in).
 
 const AddonsDock = preload("res://addons/addonkit/dock/addons_dock.gd")
 const DockController = preload("res://addons/addonkit/dock/dock_controller.gd")
@@ -14,6 +15,7 @@ var _dock: Control
 
 func _enter_tree() -> void:
 	_register_token_setting()
+	_register_include_rc_setting()
 	var dock := AddonsDock.new()
 	_dock = dock
 	var make_kit := func(token: String):
@@ -26,7 +28,7 @@ func _enter_tree() -> void:
 
 
 func _exit_tree() -> void:
-	# The token setting stays in Editor Settings.
+	# The settings stay in Editor Settings.
 	if _dock != null:
 		remove_control_from_docks(_dock)
 		_dock.queue_free()
@@ -40,3 +42,12 @@ func _register_token_setting() -> void:
 		es.set_setting(key, "")
 	es.set_initial_value(key, "", false)
 	es.add_property_info({"name": key, "type": TYPE_STRING, "hint": PROPERTY_HINT_PASSWORD})
+
+
+func _register_include_rc_setting() -> void:
+	var key := EditorBridge.INCLUDE_RC_SETTING
+	var es := EditorInterface.get_editor_settings()
+	if not es.has_setting(key):
+		es.set_setting(key, false)
+	es.set_initial_value(key, false, false)
+	es.add_property_info({"name": key, "type": TYPE_BOOL})
