@@ -10,9 +10,10 @@ const MAX_WHY_PATHS := 50
 
 
 ## Names (with the reason) for which the lock does not cover the manifest.
-## Empty means: every manifest name is locked with the same source at a version
-## its range accepts, and every lock entry is reachable from the manifest
-## through requested_by (a "<root>" edge only counts for manifest names).
+## Empty means: every manifest name is locked with the same source, at a version
+## its range accepts, with "<root>" in requested_by; and every lock entry is
+## reachable from the manifest through requested_by (a "<root>" edge only
+## counts for manifest names).
 static func drift(manifest: Dictionary, lock: Dictionary) -> PackedStringArray:
 	var out := PackedStringArray()
 	var names := manifest.keys()
@@ -25,6 +26,9 @@ static func drift(manifest: Dictionary, lock: Dictionary) -> PackedStringArray:
 		var e: Dictionary = lock[name]
 		if str(spec.get("source", "")) != e.source:
 			out.append("%s (source changed to %s)" % [name, spec.get("source", "")])
+			continue
+		if not e.requested_by.has(ROOT):
+			out.append("%s (locked only as a dependency)" % name)
 			continue
 		var r := Semver.parse_range(str(spec.get("version", "*")))
 		var v := Semver.parse(e.version)

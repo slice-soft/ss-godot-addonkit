@@ -379,3 +379,66 @@ func test_bytes_downloaded_once_per_url() -> void:
 	w.f.calls.clear()
 	await w.ak.update()
 	check_eq(_count(w.f, ASSET_URL), 1, "asset zip once in update")
+
+
+func test_phase2_failure_names_swapped_and_command() -> void:
+	var w := _world("p2", ["event-bus-v0.1.1"])
+	_manifest(w, {"dialogue": "^1.0.0", "event-bus": "^0.1.0"})
+	await _install(w)
+	# event-bus 0.1.1 has a readable plugin.cfg (resolve and verify pass) but an
+	# unsafe entry, so its extract fails after dialogue was already swapped.
+	var top := "kit-event-bus-v0.1.1/"
+	w.f.routes[CODELOAD + "event-bus-v0.1.1"] = {"status": 200, "bytes": _zip(w.root + "_src/bad.zip", {
+		top + "addons/event-bus/plugin.cfg": _plugin("event-bus", ""),
+		top + "addons/event-bus/../../evil.gd": "evil",
+	})}
+	var lock := _text(w.root + "/addonkit.lock")
+	_save_enabled()
+	var r: Dictionary = await w.ak.update()
+	_restore_enabled()
+	check(not r.ok, "fails")
+	check(r.error.contains("event-bus"), "names the failing addon: " + r.error)
+	check(r.error.contains("swapped dialogue 1.1.0 before the failure"), "names the swapped addon")
+	check(r.error.contains("re-run `update`"), "names the command")
+	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
+	check_eq(_installed(w, "dialogue"), "1.1.0", "dialogue swapped")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus intact")
+
+
+func test_add_locked_transitive_becomes_root() -> void:
+	var w := _world("addtrans")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var r: Dictionary = await w.ak.add("event-bus", SRC, "^0.1.0", false)
+	check(r.ok, "ok " + str(r.error))
+	check_eq(_lock(w)["event-bus"].requested_by, ["<root>", "dialogue"], "<root> recorded")
+	r = await w.ak.why("event-bus")
+	check_eq(r.messages, PackedStringArray(["<root> -> dialogue -> event-bus", "<root> -> event-bus"]), "why shows both paths")
+
+
+func test_fresh_clone_enables_plugins() -> void:
+	var w := _world("clone")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	Installer.remove_tree(w.root + "/addons")
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray())
+	var r: Dictionary = await w.ak.install()
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "ok " + str(r.error))
+	check(now.has(w.root + "/addons/dialogue/plugin.cfg"), "dialogue enabled")
+	check(now.has(w.root + "/addons/event-bus/plugin.cfg"), "event-bus enabled")
+
+
+func test_update_download_403_keeps_install() -> void:
+	var w := _world("u403")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var lock := _text(w.root + "/addonkit.lock")
+	w.f.routes[ASSET_URL] = {"status": 403}
+	var r: Dictionary = await w.ak.update()
+	check(not r.ok, "fails")
+	check(r.error.contains("GITHUB_TOKEN"), "token hint: " + r.error)
+	check_eq(_installed(w, "dialogue"), "1.0.0", "old folder intact")
+	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")

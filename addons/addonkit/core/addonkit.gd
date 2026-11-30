@@ -54,7 +54,7 @@ func _init(fetcher, project_root: String = "res://") -> void:
 # --- commands ---------------------------------------------------------------
 
 func install(frozen: bool = false) -> Dictionary:
-	return await _install(frozen, "")
+	return await _install(frozen, "", "install --frozen" if frozen else "install")
 
 
 func add(name: String, source: String, range_str: String, adopt: bool) -> Dictionary:
@@ -78,7 +78,8 @@ func add(name: String, source: String, range_str: String, adopt: bool) -> Dictio
 	if err != OK:
 		_restore_manifest(saved)
 		return _fail("%s: cannot write %s (%s)." % [name, manifest_path, error_string(err)])
-	var r: Dictionary = await _install(false, name if adopt else "")
+	var cmd := "add %s %s %s%s" % [name, source, range_str, " --adopt" if adopt else ""]
+	var r: Dictionary = await _install(false, name if adopt else "", cmd)
 	if not r.ok:
 		_restore_manifest(saved)
 		r.error += " addonkit.cfg was left as it was."
@@ -100,7 +101,7 @@ func update(name: String = "") -> Dictionary:
 	var plan: Dictionary = await _resolve_target(st, provider, "latest" if name == "" else "min", opts)
 	if not plan.ok:
 		return _fail(plan.error)
-	return await _apply(st, provider, plan.target, false, "")
+	return await _apply(st, provider, plan.target, false, "", "update %s" % name if name != "" else "update")
 
 
 func remove(name: String) -> Dictionary:
@@ -124,7 +125,7 @@ func remove(name: String) -> Dictionary:
 	if not plan.ok:
 		r = _fail(plan.error)
 	else:
-		r = await _apply(st, provider, plan.target, false, "")
+		r = await _apply(st, provider, plan.target, false, "", "remove %s" % name)
 	if not r.ok:
 		_restore_manifest(saved)
 		r.error += " addonkit.cfg was left as it was."
@@ -165,7 +166,8 @@ func outdated() -> Dictionary:
 
 # --- shared flow ------------------------------------------------------------
 
-func _install(frozen: bool, adopt_name: String) -> Dictionary:
+## cmd: the command line to re-run after a partial failure.
+func _install(frozen: bool, adopt_name: String, cmd: String) -> Dictionary:
 	var st := _load()
 	if not st.ok:
 		return _fail(st.error)
@@ -177,11 +179,11 @@ func _install(frozen: bool, adopt_name: String) -> Dictionary:
 			return _fail("addonkit.lock is out of date for %s; run `install` (or `update`) without --frozen to refresh it." % ", ".join(drift))
 	var provider = _provider()
 	if drift.is_empty():
-		return await _apply(st, provider, LockPlan.target_from_lock(st.lock), frozen, adopt_name)
+		return await _apply(st, provider, LockPlan.target_from_lock(st.lock), frozen, adopt_name, cmd)
 	var plan: Dictionary = await _resolve_target(st, provider, "min", {"floors": LockPlan.floors(st.lock)})
 	if not plan.ok:
 		return _fail(plan.error)
-	return await _apply(st, provider, plan.target, false, adopt_name)
+	return await _apply(st, provider, plan.target, false, adopt_name, cmd)
 
 
 ## Resolves the manifest and turns the picks into a target with download urls.
@@ -208,7 +210,7 @@ func _resolve_target(st: Dictionary, provider, mode: String, opts: Dictionary) -
 	return {"ok": true, "target": target, "error": ""}
 
 
-func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_name: String) -> Dictionary:
+func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_name: String, cmd: String) -> Dictionary:
 	var old: Dictionary = st.lock
 	var msgs := PackedStringArray()
 	var names := _sorted(target)
@@ -236,6 +238,7 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 	# Phase 2: swap into place.
 	var inst = Installer.new(_CachedFetcher.new(provider), addons_root, staging_root)
 	var new_lock := {}
+	var swapped := PackedStringArray()
 	for name in names:
 		var t: Dictionary = target[name]
 		var entry := {"version": t.version, "source": t.source, "tag": t.tag, "url": t.url,
@@ -243,7 +246,11 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		if todo.has(name):
 			var r: Dictionary = await inst.install_one(name, t.url, t.sha256, t.path_hint, name == adopt_name, old)
 			if not r.ok:
-				return _fail("%s addonkit.lock was not changed; fix the problem and re-run `install`." % r.error, msgs)
+				var done := ""
+				if not swapped.is_empty():
+					done = " Already swapped in this run: %s before the failure." % ", ".join(swapped)
+				return _fail("%s%s addonkit.lock was not changed; fix the problem and re-run `%s`." % [r.error, done, cmd], msgs)
+			swapped.append("swapped %s %s" % [name, t.version])
 			entry.sha256 = r.sha256
 			entry.path = r.path
 			if old.has(name) and old[name].version != t.version:
@@ -264,12 +271,8 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		if inst.uninstall(name) != OK:
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		msgs.append("removed %s" % name)
-	var fresh := PackedStringArray()
-	for name in todo:
-		if not old.has(name):
-			fresh.append(name)
-	if not fresh.is_empty():
-		Installer.set_plugins_enabled(fresh, addons_root, save_project_settings)
+	if not todo.is_empty():
+		Installer.set_plugins_enabled(PackedStringArray(todo), addons_root, save_project_settings)
 	return {"ok": true, "messages": msgs, "error": ""}
 
 
