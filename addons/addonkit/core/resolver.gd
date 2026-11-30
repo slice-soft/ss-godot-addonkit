@@ -23,13 +23,21 @@ const MAX_ROUNDS := 100
 
 var _versions_cache: Dictionary = {} # name\nsource\ntag_prefix -> provider result
 var _deps_cache: Dictionary = {} # name\nsource\ntag_prefix\ntag -> provider result
+var _floors: Dictionary = {} # name -> semver dict (min-mode lower bound)
+var _latest: Dictionary = {} # name -> true (latest rule even in min mode)
 
 
 ## mode: "min" (minimal version selection) or "latest" (highest in range).
+## opts.floors {name: semver dict}: in min mode prefer the smallest version that
+##   satisfies every range and is >= the floor; ignored for that name when no
+##   such version exists, and ignored by names using the latest rule.
+## opts.latest {name: true}: those names use the latest rule even in min mode.
 ## Returns {ok, picks: {name: {version, tag, spec, requested_by}}, error}.
-func resolve(root_deps: Dictionary, provider, mode: String = "min") -> Dictionary:
+func resolve(root_deps: Dictionary, provider, mode: String = "min", opts: Dictionary = {}) -> Dictionary:
 	_versions_cache = {}
 	_deps_cache = {}
+	_floors = opts.get("floors", {})
+	_latest = opts.get("latest", {})
 	var picks: Dictionary = {}
 	var seen_states: Dictionary = {}
 	var monotone := false
@@ -187,22 +195,33 @@ func _pick(name: String, spec: Dictionary, reqs: Array, provider, mode: String) 
 		if Semver.compare(Semver.range_min(r), floor_v) > 0:
 			floor_v = Semver.range_min(r)
 
+	var latest := mode == "latest" or _latest.has(name)
 	var best: Dictionary = {}
-	for entry in available:
-		if not _satisfies_all(entry.version, ranges):
-			continue
-		if mode == "latest":
-			if best.is_empty() or Semver.compare(entry.version, best.version) > 0:
-				best = entry
-		elif Semver.compare(entry.version, floor_v) >= 0:
-			if best.is_empty() or Semver.compare(entry.version, best.version) < 0:
-				best = entry
+	if not latest and _floors.has(name) and Semver.compare(_floors[name], floor_v) > 0:
+		best = _best(available, ranges, false, _floors[name])
+	if best.is_empty():
+		best = _best(available, ranges, latest, floor_v)
 	if best.is_empty():
 		var parts: Array = []
 		for r in reqs:
 			parts.append("%s (from %s)" % [r.range, r.requester])
 		return _no("%s: no version satisfies %s" % [name, " and ".join(parts)])
 	return {"ok": true, "version": best.version, "tag": best.tag, "error": ""}
+
+
+## Highest (latest) or lowest at/above floor_v (min) entry satisfying all ranges.
+func _best(available: Array, ranges: Array, latest: bool, floor_v: Dictionary) -> Dictionary:
+	var best: Dictionary = {}
+	for entry in available:
+		if not _satisfies_all(entry.version, ranges):
+			continue
+		if latest:
+			if best.is_empty() or Semver.compare(entry.version, best.version) > 0:
+				best = entry
+		elif Semver.compare(entry.version, floor_v) >= 0:
+			if best.is_empty() or Semver.compare(entry.version, best.version) < 0:
+				best = entry
+	return best
 
 
 func _satisfies_all(v: Dictionary, ranges: Array) -> bool:

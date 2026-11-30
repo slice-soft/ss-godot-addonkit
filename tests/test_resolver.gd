@@ -215,3 +215,37 @@ func test_requested_by_root_first() -> void:
 	var root := {"m": _spec("m", "*"), "3d": _spec("3d", "*"), "x": _spec("x", "*")}
 	var res: Dictionary = await Resolver.new().resolve(root, p)
 	check_eq(res.picks.x.requested_by, ["<root>", "3d", "m"], "<root> first, then by name")
+
+
+func _floor(v: String) -> Dictionary:
+	return Semver.parse(v)
+
+
+func test_opts_floors_min_mode() -> void:
+	var p := FakeProvider.new({"a": {"1.0.0": {}, "1.1.0": {}, "1.2.0": {}}})
+	var root := {"a": _spec("a", "^1.0.0")}
+	var res: Dictionary = await Resolver.new().resolve(root, p, "min", {"floors": {"a": _floor("1.1.0")}})
+	check(res.ok, "ok")
+	check_eq(_ver(res, "a"), "1.1.0", "floor raises min pick")
+	res = await Resolver.new().resolve(root, p, "min", {"floors": {"a": _floor("2.0.0")}})
+	check_eq(_ver(res, "a"), "1.0.0", "unsatisfiable floor is ignored")
+	res = await Resolver.new().resolve({"a": _spec("a", "^1.2.0")}, p, "min", {"floors": {"a": _floor("1.0.0")}})
+	check_eq(_ver(res, "a"), "1.2.0", "range min above floor wins")
+	res = await Resolver.new().resolve(root, p, "latest", {"floors": {"a": _floor("1.1.0")}})
+	check_eq(_ver(res, "a"), "1.2.0", "latest mode ignores floors")
+
+
+func test_opts_latest_per_name() -> void:
+	var p := FakeProvider.new({
+		"a": {"1.0.0": {}, "1.1.0": {}, "1.2.0": {}},
+		"b": {"1.0.0": {}, "1.1.0": {}, "1.2.0": {}},
+	})
+	var root := {"a": _spec("a", "^1.0.0"), "b": _spec("b", "^1.0.0")}
+	var opts := {"floors": {"a": _floor("1.0.0"), "b": _floor("1.1.0")}, "latest": {"a": true}}
+	var res: Dictionary = await Resolver.new().resolve(root, p, "min", opts)
+	check(res.ok, "ok")
+	check_eq(_ver(res, "a"), "1.2.0", "a uses latest rule")
+	check_eq(_ver(res, "b"), "1.1.0", "b stays at its floor")
+	res = await Resolver.new().resolve(root, p, "min", {})
+	check_eq(_ver(res, "a"), "1.0.0", "empty opts unchanged (a)")
+	check_eq(_ver(res, "b"), "1.0.0", "empty opts unchanged (b)")
