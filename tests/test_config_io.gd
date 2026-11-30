@@ -100,10 +100,28 @@ func test_lock_roundtrip_sorted() -> void:
 	var text := _read(p)
 	check(text.find("[a]") >= 0 and text.find("[a]") < text.find("[b]"), "a before b")
 	var back := ConfigIO.read_lock(p)
-	check_eq(back, entries, "roundtrip equal")
+	check(back.ok, "lock ok")
+	check_eq(back.entries, entries, "roundtrip equal")
 	check_eq(ConfigIO.write_lock(p, {}), OK, "write empty")
-	check_eq(ConfigIO.read_lock(p), {}, "empty lock")
-	check_eq(ConfigIO.read_lock(tmp_dir("cfg_lock2") + "/none.lock"), {}, "missing lock")
+	var empty := ConfigIO.read_lock(p)
+	check(empty.ok, "empty lock ok")
+	check_eq(empty.entries, {}, "empty lock")
+	var missing := ConfigIO.read_lock(tmp_dir("cfg_lock2") + "/none.lock")
+	check(missing.ok, "missing lock ok")
+	check_eq(missing.entries, {}, "missing lock entries")
+	check_eq(missing.error, "", "missing lock no error")
+
+
+func test_lock_incomplete_errors() -> void:
+	var p := tmp_dir("cfg_lock3") + "/addonkit.lock"
+	_write(p, '[a]\nversion="1.0.0"\nsource="github:o/a"\ntag="v1.0.0"\nurl="u"\npath="x"\nrequested_by=["<root>"]\n')
+	var r := ConfigIO.read_lock(p)
+	check(not r.ok, "missing sha256 rejected")
+	check(r.error.contains("a") and r.error.contains("sha256"), "error names section and key")
+	check_eq(r.entries, {}, "entries empty on error")
+	_write(p, '[a]\nversion="1.0.0"\nsource="github:o/a"\ntag="v1.0.0"\nurl="u"\nsha256="s"\npath="x"\nrequested_by="<root>"\n')
+	var r2 := ConfigIO.read_lock(p)
+	check(not r2.ok and r2.error.contains("requested_by"), "string requested_by rejected")
 
 
 func test_manifest_add_remove() -> void:
@@ -125,3 +143,13 @@ func test_manifest_add_remove() -> void:
 	check_eq(ConfigIO.remove_manifest_entry(p, "gut"), OK, "remove")
 	check_eq(ConfigIO.read_deps(p).deps.size(), 1, "one left")
 	check_eq(ConfigIO.remove_manifest_entry(p, "missing"), OK, "remove missing ok")
+
+
+func test_manifest_bad_source_rejected() -> void:
+	var p := tmp_dir("cfg_manifest_bad") + "/addonkit.cfg"
+	check_eq(ConfigIO.write_manifest_entry(p, "x", {"source": "gitlab:a/b"}), ERR_INVALID_PARAMETER, "bad source")
+	check(not FileAccess.file_exists(p), "nothing written")
+	ConfigIO.write_manifest_entry(p, "ok", {"source": "github:a/b"})
+	var before := _read(p)
+	check_eq(ConfigIO.write_manifest_entry(p, "y", {"version": "^1.0.0"}), ERR_INVALID_PARAMETER, "missing source")
+	check_eq(_read(p), before, "file unchanged")

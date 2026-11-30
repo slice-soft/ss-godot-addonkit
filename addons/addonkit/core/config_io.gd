@@ -62,6 +62,8 @@ static func _deps_from_cfg(cfg: ConfigFile, where: String) -> Dictionary:
 
 
 static func write_manifest_entry(path: String, name: String, spec: Dictionary) -> int:
+	if not parse_source(str(spec.get("source", ""))).ok:
+		return ERR_INVALID_PARAMETER
 	var cfg := ConfigFile.new()
 	if FileAccess.file_exists(path):
 		var err := cfg.load(path)
@@ -93,22 +95,39 @@ static func remove_manifest_entry(path: String, name: String) -> int:
 
 
 static func read_lock(path: String) -> Dictionary:
-	var out := {}
 	if not FileAccess.file_exists(path):
-		return out
+		return _lock_result(true, {}, "")
 	var cfg := ConfigFile.new()
-	if cfg.load(path) != OK:
-		return out
+	var err := cfg.load(path)
+	if err != OK:
+		return _lock_result(false, {}, "%s: cannot parse lockfile (%s)" % [path, error_string(err)])
+	var out := {}
 	for section in cfg.get_sections():
 		var e := {}
 		for k in LOCK_KEYS:
-			e[k] = str(cfg.get_value(section, k, ""))
+			if not cfg.has_section_key(section, k):
+				return _lock_result(false, {}, "%s: [%s] is missing key '%s'" % [path, section, k])
+			var v = cfg.get_value(section, k)
+			if typeof(v) != TYPE_STRING:
+				return _lock_result(false, {}, "%s: [%s] key '%s' must be a string" % [path, section, k])
+			e[k] = v
+		if not cfg.has_section_key(section, "requested_by"):
+			return _lock_result(false, {}, "%s: [%s] is missing key 'requested_by'" % [path, section])
+		var rb = cfg.get_value(section, "requested_by")
+		if typeof(rb) != TYPE_ARRAY and typeof(rb) != TYPE_PACKED_STRING_ARRAY:
+			return _lock_result(false, {}, "%s: [%s] key 'requested_by' must be an array of strings" % [path, section])
 		var req := []
-		for r in cfg.get_value(section, "requested_by", []):
-			req.append(str(r))
+		for r in rb:
+			if typeof(r) != TYPE_STRING:
+				return _lock_result(false, {}, "%s: [%s] key 'requested_by' must be an array of strings" % [path, section])
+			req.append(r)
 		e["requested_by"] = req
 		out[String(section)] = e
-	return out
+	return _lock_result(true, out, "")
+
+
+static func _lock_result(ok: bool, entries: Dictionary, error: String) -> Dictionary:
+	return {"ok": ok, "entries": entries, "error": error}
 
 
 static func write_lock(path: String, entries: Dictionary) -> int:
