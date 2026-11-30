@@ -7,6 +7,9 @@ extends "res://addons/addonkit/core/fetcher.gd"
 ## need it, and HTTPRequest replays headers across redirects.
 
 const API_PREFIX := "https://api.github.com/"
+## API calls are small; downloads can be large archives on slow links.
+const JSON_TIMEOUT := 60.0
+const BYTES_TIMEOUT := 600.0
 
 var _parent: Node
 var _token: String
@@ -46,6 +49,30 @@ static func _error_for(status: int, url: String) -> String:
 	return "%s returned %d" % [url, status]
 
 
+## A readable error for a failed HTTPRequest result. The host is only shown,
+## never used for any decision.
+static func _result_error(result: int, url: String, timeout: float) -> String:
+	var host := url.get_slice("://", 1).get_slice("/", 0)
+	match result:
+		HTTPRequest.RESULT_TIMEOUT:
+			return "%s timed out after %d s; check your connection and re-run." % [url, int(timeout)]
+		HTTPRequest.RESULT_CANT_CONNECT:
+			return "cannot connect to %s (%s); check your connection or proxy and re-run." % [host, url]
+		HTTPRequest.RESULT_CANT_RESOLVE:
+			return "cannot resolve host %s (%s); check your connection or DNS and re-run." % [host, url]
+		HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+			return "TLS handshake with %s failed (%s); check the system clock or a proxy that intercepts https." % [host, url]
+		HTTPRequest.RESULT_CONNECTION_ERROR, HTTPRequest.RESULT_NO_RESPONSE:
+			return "%s: the connection dropped before a full response arrived; re-run." % url
+		HTTPRequest.RESULT_REDIRECT_LIMIT_REACHED:
+			return "%s: too many redirects." % url
+		HTTPRequest.RESULT_BODY_SIZE_LIMIT_EXCEEDED:
+			return "%s: the response is too large." % url
+		HTTPRequest.RESULT_BODY_DECOMPRESS_FAILED, HTTPRequest.RESULT_CHUNKED_BODY_SIZE_MISMATCH:
+			return "%s: the response was corrupt; re-run." % url
+	return "%s failed (HTTPRequest result %d)" % [url, result]
+
+
 func _request(url: String, headers: PackedStringArray, timeout: float) -> Dictionary:
 	var out := {"ok": false, "status": 0, "headers": {}, "body": PackedByteArray(), "error": ""}
 	var req := HTTPRequest.new()
@@ -62,7 +89,7 @@ func _request(url: String, headers: PackedStringArray, timeout: float) -> Dictio
 	var result: int = res[0]
 	var status: int = res[1]
 	if result != HTTPRequest.RESULT_SUCCESS:
-		out.error = "%s failed (HTTPRequest result %d)" % [url, result]
+		out.error = _result_error(result, url, timeout)
 		return out
 	var got := {}
 	for h in res[2]:
@@ -84,7 +111,7 @@ func get_json(url: String) -> Dictionary:
 	var bad := _https_error(url)
 	if bad != "":
 		return {"ok": false, "status": 0, "data": null, "headers": {}, "error": bad}
-	var r: Dictionary = await _request(url, _json_headers(url, _token), 60)
+	var r: Dictionary = await _request(url, _json_headers(url, _token), JSON_TIMEOUT)
 	var out := {"ok": r.ok, "status": r.status, "data": null, "headers": r.headers, "error": r.error}
 	if r.ok:
 		var parsed = JSON.parse_string((r.body as PackedByteArray).get_string_from_utf8())
@@ -100,5 +127,5 @@ func get_bytes(url: String) -> Dictionary:
 	var bad := _https_error(url)
 	if bad != "":
 		return {"ok": false, "status": 0, "bytes": PackedByteArray(), "error": bad}
-	var r: Dictionary = await _request(url, _bytes_headers(url), 60)
+	var r: Dictionary = await _request(url, _bytes_headers(url), BYTES_TIMEOUT)
 	return {"ok": r.ok, "status": r.status, "bytes": r.body, "error": r.error}

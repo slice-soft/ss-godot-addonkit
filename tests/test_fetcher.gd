@@ -147,3 +147,25 @@ func test_rate_limit_message() -> void:
 		check(msg.to_lower().contains("rate limit"), "%d mentions rate limit" % status)
 	check_eq(HttpFetcher._error_for(404, "https://u/x"), "https://u/x returned 404", "404 text")
 	check(HttpFetcher._error_for(500, "https://h/x").contains("500"), "other status in message")
+
+
+func test_timeouts() -> void:
+	var f := CaptureFetcher.new("")
+	await f.get_json(API)
+	check_eq(f.sent[0].timeout, 60.0, "get_json keeps a 60 s timeout")
+	f.sent.clear()
+	await f.get_bytes(CODELOAD)
+	check(f.sent[0].timeout == 0.0 or f.sent[0].timeout >= 600.0, "get_bytes has no short timeout (got %s)" % f.sent[0].timeout)
+
+
+func test_result_messages() -> void:
+	var t := HttpFetcher._result_error(HTTPRequest.RESULT_TIMEOUT, CODELOAD, 600)
+	check(t.contains(CODELOAD) and t.contains("timed out") and t.contains("600"), "timeout: " + t)
+	var c := HttpFetcher._result_error(HTTPRequest.RESULT_CANT_CONNECT, CODELOAD, 600)
+	check(c.contains(CODELOAD) and c.contains("cannot connect"), "cannot connect: " + c)
+	var h := HttpFetcher._result_error(HTTPRequest.RESULT_CANT_RESOLVE, CODELOAD, 600)
+	check(h.contains(CODELOAD) and h.contains("cannot resolve host") and h.contains("codeload.github.com"), "cannot resolve: " + h)
+	var s := HttpFetcher._result_error(HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR, CODELOAD, 600)
+	check(s.contains(CODELOAD) and s.contains("TLS"), "tls: " + s)
+	var o := HttpFetcher._result_error(HTTPRequest.RESULT_NO_RESPONSE, CODELOAD, 600)
+	check(o.contains(CODELOAD) and not o.contains("result"), "no response readable: " + o)
