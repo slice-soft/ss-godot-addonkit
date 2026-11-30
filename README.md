@@ -25,6 +25,25 @@ ss-gameforge-dialogue={
 
 An addon can declare its own dependencies in the same format, in a `[dependencies]` section of its `plugin.cfg`. addonkit installs those too, picking the lowest version that satisfies every requester.
 
+## Editor dock
+
+Enable addonkit under Project Settings > Plugins and an **Addons** dock appears (top right). The table lists every addon in `addonkit.cfg` and `addonkit.lock` with its range, locked version and status; a dependency pulled in by another addon shows `via <requester>` as its range. addonkit itself is never listed and cannot be added, updated or removed from the dock.
+
+| Button | What it does |
+| --- | --- |
+| Install | Install the versions in `addonkit.lock`, resolving whatever is missing (the CLI's `install`). |
+| Update all | Move every addon to the newest version its range allows. |
+| Outdated | Print the addons that have a newer version to the log. |
+| Add | Add an addon from GitHub: name, `github:owner/repo`, a version range and "Adopt" to take over an existing `res://addons/<name>` folder. An empty range means the latest release (`^latest`). |
+| Refresh | Reload the table from `addonkit.cfg` and `addonkit.lock`. |
+| Update | Update the selected addon. |
+| Remove | Remove the selected addon (after a confirmation) and any dependencies nothing else needs. Its plugin is disabled before its folder is deleted. |
+| Why? | Show, as a tree, what requires the selected addon. |
+
+Messages and errors go to the log at the bottom of the dock. While a command runs every button is disabled. After each change the editor rescans the filesystem, and the plugins of newly added addons are enabled through the editor.
+
+**Restart bar.** When an update replaces the files of a plugin that is enabled, the running plugin still has the old code loaded. The dock then shows "Restart the editor to load the new version of: ..." with a **Restart editor** button, which saves and restarts the editor. addonkit never restarts the editor on its own.
+
 ## CLI
 
 ```
@@ -59,7 +78,12 @@ Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project u
 
 ## GitHub token
 
-Unauthenticated GitHub API calls are rate limited. Set the `GITHUB_TOKEN` environment variable to raise the limit. addonkit uses it only for GitHub API calls (listing tags and releases); the token is only sent with requests whose url starts with `https://api.github.com/`, never with downloads, and is never stored in your project. addonkit only fetches `https://` urls. An editor setting for the token is coming with the editor dock.
+Unauthenticated GitHub API calls are rate limited. To raise the limit, give addonkit a GitHub token:
+
+- **Editor:** Editor > Editor Settings > `addonkit/github_token` (a password field). It is stored in the editor's own settings, outside your project, so it is never committed.
+- **CLI:** the `GITHUB_TOKEN` environment variable. The dock also falls back to it when the editor setting is empty.
+
+The token is read fresh for every command. addonkit uses it only for GitHub API calls (listing tags and releases): it is only sent with requests whose url starts with `https://api.github.com/`, never with downloads, and is never written into your project. addonkit only fetches `https://` urls.
 
 Private repositories are not supported yet: downloads never carry the token, so a private repo's archive cannot be fetched.
 
