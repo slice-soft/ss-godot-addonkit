@@ -13,6 +13,7 @@ extends RefCounted
 ##      and drop the removed ones from editor_plugins/enabled (only that line of
 ##      project.godot). Addons already in the lock, reinstalled or updated, keep
 ##      whatever enabled state project.godot has.
+##   5. after success, cached zips of urls no longer in the lock are pruned
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Semver = preload("res://addons/addonkit/core/semver.gd")
@@ -297,10 +298,12 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			entry.path = old[name].path
 			msgs.append("%s %s up to date" % [name, t.version])
 		new_lock[name] = entry
+	var wrote_lock := false
 	if not frozen and (st.lock_exists or not new_lock.is_empty()):
 		var err := ConfigIO.write_lock(lock_path, new_lock)
 		if err != OK:
 			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
+		wrote_lock = true
 	var removed := PackedStringArray()
 	for name in _sorted(old):
 		if target.has(name):
@@ -320,6 +323,11 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
 		if not p.ok:
 			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
+	if wrote_lock:
+		var keep: Array = []
+		for name in new_lock:
+			keep.append(new_lock[name].url)
+		provider.prune(keep)
 	return {"ok": true, "messages": msgs, "error": ""}
 
 

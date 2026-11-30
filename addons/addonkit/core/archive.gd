@@ -45,6 +45,15 @@ static func _top_folder(entries: PackedStringArray) -> String:
 	return top
 
 
+## True when the file at zip_path opens as a zip archive.
+static func opens(zip_path: String) -> bool:
+	var zr := ZIPReader.new()
+	if zr.open(zip_path) != OK:
+		return false
+	zr.close()
+	return true
+
+
 static func locate(zip_path: String, name: String, path_hint: String) -> Dictionary:
 	var zr := ZIPReader.new()
 	if zr.open(zip_path) != OK:

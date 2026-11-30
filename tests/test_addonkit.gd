@@ -611,3 +611,64 @@ func test_invalid_dependency_name_from_upstream() -> void:
 		check(r.error.contains("upstream"), "%s: points at the addon's plugin.cfg, not the user's files: %s" % [bad, r.error])
 		check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons")), "%s: no folder changed" % bad)
 		check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "%s: no lock" % bad)
+
+
+func _cache_file(w: Dictionary, url: String) -> String:
+	return w.ak.cache_root.path_join(url.sha256_text() + ".zip")
+
+
+func test_corrupt_cached_zip_is_downloaded_again() -> void:
+	var w := _world("badcache")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "first install ok " + str(r.error))
+	# Without a lock nothing knows the sha256, so the cache is read blind.
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(w.root + "/addonkit.lock"))
+	Installer.remove_tree(w.root + "/addons")
+	for url in [CODELOAD + "dialogue-v1.0.0", CODELOAD + "event-bus-v0.1.0"]:
+		var path := _cache_file(w, url)
+		var good := FileAccess.get_file_as_bytes(path)
+		check(good.size() > 40, "cached zip present")
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		f.store_buffer(good.slice(0, 40))
+		f.close()
+	w.f.calls.clear()
+	r = await _install(w)
+	check(r.ok, "install succeeds over a truncated cache: " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue installed")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus installed")
+	check_eq(_count(w.f, CODELOAD + "dialogue-v1.0.0"), 1, "dialogue downloaded once more")
+	check_eq(_count(w.f, CODELOAD + "event-bus-v0.1.0"), 1, "event-bus downloaded once more")
+	# A fresh download that is still bad fails with the normal error.
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(w.root + "/addonkit.lock"))
+	Installer.remove_tree(w.root + "/addons")
+	Installer.remove_tree(w.ak.cache_root)
+	w.f.routes[CODELOAD + "dialogue-v1.0.0"] = {"status": 200, "bytes": "not a zip".to_utf8_buffer()}
+	r = await _install(w)
+	check(not r.ok and r.error.contains("cannot open archive"), "bad download still fails: " + str(r.error))
+
+
+func test_prune_drops_cache_files_not_in_lock() -> void:
+	var w := _world("prune")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var cache: String = w.ak.cache_root
+	var junk := {"deadbeef.zip": "x", "notes.txt": "keep"}
+	for n in junk:
+		var f := FileAccess.open(cache.path_join(n), FileAccess.WRITE)
+		f.store_string(junk[n])
+		f.close()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(cache.path_join("sub")))
+	var sf := FileAccess.open(cache.path_join("sub/x.zip"), FileAccess.WRITE)
+	sf.store_string("x")
+	sf.close()
+	_save_enabled()
+	var r: Dictionary = await w.ak.update()
+	_restore_enabled()
+	check(r.ok, "update ok " + str(r.error))
+	check(FileAccess.file_exists(_cache_file(w, ASSET_URL)), "locked dialogue asset kept")
+	check(FileAccess.file_exists(_cache_file(w, CODELOAD + "event-bus-v0.1.0")), "locked event-bus kept")
+	check(not FileAccess.file_exists(_cache_file(w, CODELOAD + "dialogue-v1.0.0")), "replaced dialogue zip pruned")
+	check(not FileAccess.file_exists(cache.path_join("deadbeef.zip")), "stale zip pruned")
+	check(FileAccess.file_exists(cache.path_join("notes.txt")), "non-zip kept")
+	check(FileAccess.file_exists(cache.path_join("sub/x.zip")), "no recursion")
