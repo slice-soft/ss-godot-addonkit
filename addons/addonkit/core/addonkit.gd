@@ -250,11 +250,9 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		if todo.has(name):
 			var r: Dictionary = await inst.install_one(name, t.url, t.sha256, t.path_hint, name == adopt_name, old)
 			if not r.ok:
-				var done := ""
-				if not swapped.is_empty():
-					done = " Already swapped in this run: %s before the failure." % ", ".join(swapped)
-				return _fail("%s%s addonkit.lock was not changed; fix the problem and re-run `%s`." % [r.error, done, cmd], msgs)
-			swapped.append("swapped %s %s" % [name, t.version])
+				return _fail("%s%s addonkit.lock was not changed; fix the problem and re-run `%s`." % [
+					r.error, _roll_back_new(inst, swapped, target, old, adopt_name), cmd], msgs)
+			swapped.append(name)
 			entry.sha256 = r.sha256
 			entry.path = r.path
 			if old.has(name) and old[name].version != t.version:
@@ -282,6 +280,33 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		if not p.ok:
 			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
 	return {"ok": true, "messages": msgs, "error": ""}
+
+
+## After a phase-2 failure: addons swapped in this run that are new to the lock
+## (and not adopted) had no folder before, so they are uninstalled again, else
+## re-running the command would refuse them as unmanaged. Addons the lock
+## already managed (or the adopted one) keep their new files; re-running the
+## same command finishes the job. Returns the sentence for the error message.
+func _roll_back_new(inst, swapped: PackedStringArray, target: Dictionary, old: Dictionary, adopt_name: String) -> String:
+	var kept := PackedStringArray()
+	var removed := PackedStringArray()
+	var stuck := PackedStringArray()
+	for name in swapped:
+		var label := "%s %s" % [name, target[name].version]
+		if old.has(name) or name == adopt_name:
+			kept.append(label)
+		elif inst.uninstall(name) == OK:
+			removed.append(label)
+		else:
+			stuck.append(addons_root.path_join(name))
+	var out := ""
+	if not kept.is_empty():
+		out += " Kept from this run: %s." % ", ".join(kept)
+	if not removed.is_empty():
+		out += " Removed again (new in this run): %s." % ", ".join(removed)
+	if not stuck.is_empty():
+		out += " Could not remove %s; delete it by hand before re-running." % ", ".join(stuck)
+	return out
 
 
 # --- helpers ----------------------------------------------------------------

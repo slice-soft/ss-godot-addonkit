@@ -398,7 +398,8 @@ func test_phase2_failure_names_swapped_and_command() -> void:
 	_restore_enabled()
 	check(not r.ok, "fails")
 	check(r.error.contains("event-bus"), "names the failing addon: " + r.error)
-	check(r.error.contains("swapped dialogue 1.1.0 before the failure"), "names the swapped addon")
+	check(r.error.contains("Kept from this run: dialogue 1.1.0."), "names the swapped addon: " + r.error)
+	check(r.error.count("swapped") <= 1, "no repeated 'swapped': " + r.error)
 	check(r.error.contains("re-run `update`"), "names the command")
 	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
 	check_eq(_installed(w, "dialogue"), "1.1.0", "dialogue swapped")
@@ -485,3 +486,45 @@ func test_removed_plugins_dropped_in_memory() -> void:
 	_restore_enabled()
 	check(r.ok, "remove ok " + str(r.error))
 	check_eq(now, PackedStringArray(["res://addons/user/plugin.cfg"]), "orphans dropped, user entry kept")
+
+
+func test_phase2_failure_removes_addons_new_to_lock() -> void:
+	var w := _world("p2new")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	# event-bus 0.1.0 resolves (readable plugin.cfg) but cannot be extracted, so
+	# it fails after dialogue, which is new to the lock, was already swapped in.
+	var good: Dictionary = w.f.routes[CODELOAD + "event-bus-v0.1.0"]
+	var top := "kit-event-bus-v0.1.0/"
+	w.f.routes[CODELOAD + "event-bus-v0.1.0"] = {"status": 200, "bytes": _zip(w.root + "_src/bad.zip", {
+		top + "addons/event-bus/plugin.cfg": _plugin("event-bus", ""),
+		top + "addons/event-bus/../../evil.gd": "evil",
+	})}
+	var r: Dictionary = await _install(w)
+	check(not r.ok, "fails")
+	check(r.error.contains("event-bus"), "names the failing addon: " + r.error)
+	check(r.error.contains("Removed again (new in this run): dialogue 1.0.0."), "names the rolled back addon: " + r.error)
+	check(r.error.contains("re-run `install`"), "names the command: " + r.error)
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")), "new dialogue folder removed")
+	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock written")
+	w.f.routes[CODELOAD + "event-bus-v0.1.0"] = good
+	w.ak.cache_root = tmp_dir("ak_p2new_cache2")
+	r = await _install(w)
+	check(r.ok, "re-running the same command succeeds without --adopt: " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue installed")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus installed")
+
+
+func test_phase2_failure_keeps_adopted_folder() -> void:
+	var w := _world("p2adopt")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue"))
+	var top := "kit-event-bus-v0.1.0/"
+	w.f.routes[CODELOAD + "event-bus-v0.1.0"] = {"status": 200, "bytes": _zip(w.root + "_src/bad.zip", {
+		top + "addons/event-bus/plugin.cfg": _plugin("event-bus", ""),
+		top + "addons/event-bus/../../evil.gd": "evil",
+	})}
+	_save_enabled()
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "^1.0.0", true)
+	_restore_enabled()
+	check(not r.ok, "fails")
+	check(r.error.contains("Kept from this run: dialogue 1.0.0."), "adopted addon is kept, not deleted: " + r.error)
+	check_eq(_installed(w, "dialogue"), "1.0.0", "adopted folder holds the new files")
