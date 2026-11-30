@@ -672,3 +672,20 @@ func test_prune_drops_cache_files_not_in_lock() -> void:
 	check(not FileAccess.file_exists(cache.path_join("deadbeef.zip")), "stale zip pruned")
 	check(FileAccess.file_exists(cache.path_join("notes.txt")), "non-zip kept")
 	check(FileAccess.file_exists(cache.path_join("sub/x.zip")), "no recursion")
+
+
+func test_remove_deletes_folder_with_hidden_files() -> void:
+	var w := _world("rmhidden")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	for rel in [".DS_Store", ".hidden/x.txt", ".hidden/.DS_Store"]:
+		var p: String = w.root + "/addons/dialogue/" + rel
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(p).get_base_dir())
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		f.store_string("h")
+		f.close()
+	_save_enabled()
+	var r: Dictionary = await w.ak.remove("dialogue")
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")), "dialogue folder gone")

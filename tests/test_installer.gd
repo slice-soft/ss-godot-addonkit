@@ -361,3 +361,63 @@ func test_plugin_list_keeps_crlf() -> void:
 		check_eq(after.replace("\r\n", "").count("\n"), 0, "every line still CRLF (section existed: %s)" % with_section)
 		check(after.contains(w.root + foo), "foo enabled")
 	ProjectSettings.set_setting(ENABLED, original)
+
+
+func _dotfiles(dir: String) -> void:
+	_sentinel(dir + "/.DS_Store")
+	_sentinel(dir + "/.hidden/inner.txt")
+	_sentinel(dir + "/.hidden/.DS_Store")
+	_sentinel(dir + "/sub/.DS_Store")
+
+
+func test_remove_tree_removes_hidden() -> void:
+	var dir := tmp_dir("hidden_rm")
+	_sentinel(dir + "/foo/a.gd")
+	_dotfiles(dir + "/foo")
+	check_eq(Installer.remove_tree(dir + "/foo"), OK, "remove ok")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir + "/foo")), "folder gone")
+
+
+func test_copy_tree_keeps_hidden() -> void:
+	var dir := tmp_dir("hidden_cp")
+	_sentinel(dir + "/from/a.gd")
+	_dotfiles(dir + "/from")
+	var from := ProjectSettings.globalize_path(dir + "/from")
+	var to := ProjectSettings.globalize_path(dir + "/to")
+	check_eq(Installer._copy_tree(from, to), OK, "copy ok")
+	for rel in ["a.gd", ".DS_Store", ".hidden/inner.txt", ".hidden/.DS_Store", "sub/.DS_Store"]:
+		check(FileAccess.file_exists(dir + "/to/" + rel), "copied " + rel)
+
+
+func test_upgrade_swaps_folder_with_hidden_files() -> void:
+	var s := _setup("hidden_upg")
+	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, _v({"old.gd": "1"}))}
+	var r1: Dictionary = await s.inst.install_one("foo", URL, "", "", false, {})
+	check(r1.ok, "v1 ok")
+	_dotfiles(s.root + "/foo")
+	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, _v({"new.gd": "2"}))}
+	var r2: Dictionary = await s.inst.install_one("foo", URL, "", "", false, {"foo": {"version": "1.0.0"}})
+	check(r2.ok, "v2 ok " + str(r2.error))
+	check(FileAccess.file_exists(s.root + "/foo/new.gd"), "new.gd")
+	check(not FileAccess.file_exists(s.root + "/foo/old.gd"), "old.gd gone")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(s.staging + "/foo.old")), "no .old left")
+	check_eq(s.inst.uninstall("foo"), OK, "uninstall ok")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(s.root + "/foo")), "gone")
+
+
+func test_copy_tree_does_not_follow_symlink() -> void:
+	var dir := tmp_dir("hidden_cplink")
+	_sentinel(dir + "/target/t.gd")
+	_sentinel(dir + "/from/a.gd")
+	var link := ProjectSettings.globalize_path(dir + "/from/.link")
+	var out := []
+	OS.execute("ln", ["-s", ProjectSettings.globalize_path(dir + "/target"), link], out)
+	if not DirAccess.dir_exists_absolute(link):
+		print("  skip (no symlink support)")
+		return
+	var to := ProjectSettings.globalize_path(dir + "/to")
+	check_eq(Installer._copy_tree(ProjectSettings.globalize_path(dir + "/from"), to), OK, "copy ok")
+	check(FileAccess.file_exists(dir + "/to/a.gd"), "regular file copied")
+	check(not DirAccess.dir_exists_absolute(to.path_join(".link")), "symlinked folder not followed")
+	check_eq(Installer.remove_tree(dir + "/from"), OK, "remove with hidden symlink ok")
+	check(FileAccess.file_exists(dir + "/target/t.gd"), "target intact")
