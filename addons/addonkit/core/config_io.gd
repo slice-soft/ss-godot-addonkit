@@ -6,6 +6,8 @@ const MANIFEST := "res://addonkit.cfg"
 const LOCKFILE := "res://addonkit.lock"
 
 const LOCK_KEYS := ["version", "source", "tag", "url", "sha256", "path"]
+## Lock keys that may not be "". `path` may: "" is the archive root.
+const REQUIRED_LOCK_VALUES := ["version", "source", "tag", "url", "sha256"]
 const OPTIONAL_KEYS := ["tag_prefix", "path", "asset"]
 
 
@@ -111,6 +113,9 @@ static func read_lock(path: String) -> Dictionary:
 			if typeof(v) != TYPE_STRING:
 				return _lock_result(false, {}, "%s: [%s] key '%s' must be a string" % [path, section, k])
 			e[k] = v
+		for k in REQUIRED_LOCK_VALUES:
+			if String(e[k]) == "":
+				return _lock_result(false, {}, "%s: [%s] key '%s' is empty" % [path, section, k])
 		if not String(e.url).begins_with("https://"):
 			return _lock_result(false, {}, "%s: [%s] key 'url' must start with https:// (got \"%s\")" % [path, section, e.url])
 		if not cfg.has_section_key(section, "requested_by"):

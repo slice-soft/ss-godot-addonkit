@@ -162,3 +162,25 @@ func test_lock_url_must_be_https() -> void:
 		var r := ConfigIO.read_lock(p)
 		check(not r.ok, "url %s rejected" % u)
 		check(r.error.contains("[a]") and r.error.contains("url") and r.error.contains("https://"), "error names section, key and https: " + r.error)
+
+
+func test_lock_empty_values_rejected() -> void:
+	var p := tmp_dir("cfg_lock_empty") + "/addonkit.lock"
+	var vals := {"version": "1.0.0", "source": "github:o/a", "tag": "v1.0.0", "url": "https://example.com/a.zip", "sha256": "s", "path": ""}
+	for k in ["version", "source", "tag", "url", "sha256"]:
+		var text := "[a]\n"
+		for key in vals:
+			text += "%s=\"%s\"\n" % [key, "" if key == k else vals[key]]
+		text += "requested_by=[\"<root>\"]\n"
+		_write(p, text)
+		var r := ConfigIO.read_lock(p)
+		check(not r.ok, "empty %s rejected" % k)
+		check(r.error.contains("[a]") and r.error.contains("'%s'" % k) and r.error.contains("empty"), "error names section and key: " + r.error)
+	var ok_text := "[a]\n"
+	for key in vals:
+		ok_text += "%s=\"%s\"\n" % [key, vals[key]]
+	ok_text += "requested_by=[\"<root>\"]\n"
+	_write(p, ok_text)
+	var ok := ConfigIO.read_lock(p)
+	check(ok.ok, "empty path (archive root) still allowed: " + ok.error)
+	check_eq(ok.entries.a.path, "", "path kept empty")
