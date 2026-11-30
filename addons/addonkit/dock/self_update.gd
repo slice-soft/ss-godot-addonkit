@@ -41,8 +41,9 @@ func current() -> String:
 
 
 ## {ok, error, current, latest, newer}: latest is the highest release that is
-## not a prerelease ("" when there is none); newer only when both versions
-## parse and latest > current.
+## not a prerelease ("" when there is none); newer when latest > current, or
+## when a latest exists and the installed version is missing or does not parse
+## (the update is offered rather than claiming addonkit is up to date).
 func check() -> Dictionary:
 	var cur := current()
 	var out := {"ok": false, "error": "", "current": cur, "latest": "", "newer": false}
@@ -56,7 +57,7 @@ func check() -> Dictionary:
 		return out
 	out.latest = Semver.to_str(best.version)
 	var cv := Semver.parse(cur)
-	out.newer = cv.ok and Semver.compare(best.version, cv) > 0
+	out.newer = not cv.ok or Semver.compare(best.version, cv) > 0
 	return out
 
 

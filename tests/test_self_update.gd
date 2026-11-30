@@ -57,10 +57,30 @@ func test_check_up_to_date() -> void:
 	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("0.9.0"))
 	r = await SelfWorld.make(w, w.f).check()
 	check_eq(r.newer, false, "older release is not newer")
-	# Unknown current version: never claims newer.
+
+
+func test_check_unknown_current_offers_latest() -> void:
+	var w := SelfWorld.world(self, "unknown")
+	# No version key: the installed version is unknown, so the latest stable
+	# release is offered.
 	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", "[plugin]\nname=\"addonkit\"\n")
+	var r: Dictionary = await w.su.check()
+	check_eq([r.ok, r.current, r.latest, r.newer], [true, "", "0.2.0", true], "missing version")
+	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("banana"))
 	r = await SelfWorld.make(w, w.f).check()
-	check_eq([r.ok, r.current, r.latest, r.newer], [true, "", "0.2.0", false], "unknown current")
+	check_eq([r.ok, r.current, r.latest, r.newer], [true, "banana", "0.2.0", true], "unparseable version")
+	# No stable release: nothing to offer.
+	w.f.routes[SelfWorld.TAGS_URL] = {"status": 200, "data": [{"name": "addonkit-v1.0.0-rc.1"}]}
+	r = await SelfWorld.make(w, w.f).check()
+	check_eq([r.ok, r.latest, r.newer], [true, "", false], "no stable release")
+
+
+func test_controller_check_unknown_current() -> void:
+	var t := _ctl("c_unknown")
+	SelfWorld._write(t.w.addons + "/addonkit/plugin.cfg", "[plugin]\nname=\"addonkit\"\n")
+	var r: Dictionary = await t.ctl.check_self_update()
+	check_eq(r.newer, true, "newer")
+	check_eq(t.logs, [["addonkit 0.2.0 is available (installed version unknown).", false]], "logged, never 'up to date'")
 
 
 func test_check_network_error() -> void:

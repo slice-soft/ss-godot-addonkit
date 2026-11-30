@@ -372,7 +372,8 @@ func _on_check_self() -> void:
 func _on_self_update() -> void:
 	if _ctl == null or _busy or _self_latest == "":
 		return
-	_self_update_dialog.dialog_text = SELF_DIALOG_TEXT % [_ctl.self_version(), _self_latest]
+	var cur: String = _ctl.self_version()
+	_self_update_dialog.dialog_text = SELF_DIALOG_TEXT % [cur if cur != "" else "an unknown version", _self_latest]
 	_self_update_dialog.popup_centered()
 
 

@@ -15,6 +15,8 @@ signal log_line(text: String, is_error: bool)
 signal rows_changed(rows: Array)
 signal restart_suggested(names: PackedStringArray)
 
+const Semver = preload("res://addons/addonkit/core/semver.gd")
+
 const SELF_NAME := "addonkit"
 const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check for addonkit updates\" in the dock footer."
 const NO_SELF_UPDATER := "addonkit self-update is not available here."
@@ -147,7 +149,9 @@ func check_self_update() -> Dictionary:
 	if not r.get("ok", false):
 		log_line.emit(str(r.get("error", "")), true)
 	elif r.get("newer", false):
-		log_line.emit("addonkit %s is available (installed: %s)." % [r.latest, r.current], false)
+		var cur := str(r.get("current", ""))
+		var installed := "installed: %s" % cur if Semver.parse(cur).ok else "installed version unknown"
+		log_line.emit("addonkit %s is available (%s)." % [r.latest, installed], false)
 	elif str(r.get("latest", "")) == "":
 		log_line.emit("No addonkit releases found.", false)
 	else:
