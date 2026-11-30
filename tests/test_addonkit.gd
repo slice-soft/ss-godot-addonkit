@@ -1,0 +1,381 @@
+extends "res://tests/suite.gd"
+## End to end over a fake GitHub monorepo acme/kit:
+##   dialogue 1.0.0 (codeload), dialogue 1.1.0 (release asset), event-bus 0.1.0
+##   (codeload); dialogue declares event-bus ^0.1.0.
+
+const Addonkit = preload("res://addons/addonkit/core/addonkit.gd")
+const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
+const Installer = preload("res://addons/addonkit/core/installer.gd")
+const FakeFetcher = preload("res://tests/fake_fetcher.gd")
+const ZipBuilder = preload("res://tests/zip_builder.gd")
+
+const API := "https://api.github.com/repos/acme/kit/"
+const SRC := "github:acme/kit"
+const CODELOAD := "https://codeload.github.com/acme/kit/zip/refs/tags/"
+const ASSET_URL := "https://github.com/acme/kit/releases/download/dialogue-v1.1.0/dialogue-v1.1.0.zip"
+const DIALOGUE_DEPS := "[dependencies]\nevent-bus={\"source\": \"github:acme/kit\", \"version\": \"^0.1.0\"}\n"
+const TAGS := ["dialogue-v1.0.0", "dialogue-v1.1.0", "event-bus-v0.1.0"]
+const ENABLED := "editor_plugins/enabled"
+
+
+func _plugin(name: String, deps: String) -> String:
+	return "[plugin]\nname=\"%s\"\nscript=\"plugin.gd\"\n\n%s" % [name, deps]
+
+
+func _zip(path: String, files: Dictionary) -> PackedByteArray:
+	ZipBuilder.build(path, files)
+	return FileAccess.get_file_as_bytes(path)
+
+
+## A codeload snapshot of the monorepo at `tag`: both addons, the tagged one at
+## `version`. version.txt tells the tests which version got installed.
+func _snapshot(dir: String, tag: String) -> PackedByteArray:
+	var top := "kit-%s/" % tag
+	var dv := tag.trim_prefix("dialogue-v") if tag.begins_with("dialogue-v") else "1.0.0"
+	var ev := tag.trim_prefix("event-bus-v") if tag.begins_with("event-bus-v") else "0.1.0"
+	return _zip(dir + "/" + tag + ".zip", {
+		top + "README.md": "kit",
+		top + "addons/dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS),
+		top + "addons/dialogue/version.txt": dv,
+		top + "addons/event-bus/plugin.cfg": _plugin("event-bus", ""),
+		top + "addons/event-bus/version.txt": ev,
+	})
+
+
+func _world(id: String, extra_tags: Array = []) -> Dictionary:
+	var root := tmp_dir("ak_" + id)
+	var src := tmp_dir("ak_" + id + "_src")
+	var f := FakeFetcher.new()
+	var tags: Array = TAGS + extra_tags
+	var listed := []
+	for t in tags:
+		listed.append({"name": t})
+		f.routes[CODELOAD + t] = {"status": 200, "bytes": _snapshot(src, t)}
+	f.routes[API + "tags?per_page=100&page=1"] = {"status": 200, "data": listed}
+	f.routes[API + "releases/tags/dialogue-v1.1.0"] = {"status": 200, "data": {"assets": [
+		{"name": "dialogue-v1.1.0.zip", "browser_download_url": ASSET_URL}]}}
+	f.routes[ASSET_URL] = {"status": 200, "bytes": _zip(src + "/asset.zip", {
+		"dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS),
+		"dialogue/version.txt": "1.1.0",
+	})}
+	var ak = Addonkit.new(f, root)
+	ak.staging_root = tmp_dir("ak_" + id + "_staging")
+	ak.cache_root = tmp_dir("ak_" + id + "_cache")
+	ak.save_project_settings = false
+	return {"f": f, "root": root, "ak": ak}
+
+
+func _manifest(w: Dictionary, deps: Dictionary) -> void:
+	for n in deps:
+		ConfigIO.write_manifest_entry(w.root + "/addonkit.cfg", n, {"source": SRC, "version": deps[n]})
+
+
+func _installed(w: Dictionary, name: String) -> String:
+	var p: String = w.root + "/addons/" + name + "/version.txt"
+	return FileAccess.get_file_as_string(p) if FileAccess.file_exists(p) else "<none>"
+
+
+func _lock(w: Dictionary) -> Dictionary:
+	return ConfigIO.read_lock(w.root + "/addonkit.lock").entries
+
+
+func _text(path: String) -> String:
+	return FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else "<absent>"
+
+
+func _count(f, url: String) -> int:
+	var n := 0
+	for c in f.calls:
+		if c == url:
+			n += 1
+	return n
+
+
+func _has_msg(res: Dictionary, needle: String) -> bool:
+	for m in res.messages:
+		if String(m).contains(needle):
+			return true
+	return false
+
+
+## Remembers editor_plugins/enabled so every test restores it.
+var _enabled_had := false
+var _enabled_was = null
+
+
+func _save_enabled() -> void:
+	_enabled_had = ProjectSettings.has_setting(ENABLED)
+	_enabled_was = ProjectSettings.get_setting(ENABLED) if _enabled_had else null
+
+
+func _restore_enabled() -> void:
+	ProjectSettings.set_setting(ENABLED, _enabled_was if _enabled_had else null)
+
+
+func _install(w: Dictionary, frozen: bool = false) -> Dictionary:
+	_save_enabled()
+	var r: Dictionary = await w.ak.install(frozen)
+	_restore_enabled()
+	return r
+
+
+func test_install_resolves_subdependency() -> void:
+	var w := _world("sub")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "ok " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue 1.0.0")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus 0.1.0")
+	var lock := _lock(w)
+	check_eq(lock.keys().size(), 2, "two lock entries")
+	check_eq(lock.dialogue.version, "1.0.0", "locked dialogue")
+	check_eq(lock.dialogue.requested_by, ["<root>"], "dialogue requested_by")
+	check_eq(lock["event-bus"].requested_by, ["dialogue"], "event-bus requested_by")
+	check_eq(lock.dialogue.url, CODELOAD + "dialogue-v1.0.0", "codeload url")
+	check_eq(lock.dialogue.path, "kit-dialogue-v1.0.0/addons/dialogue/", "in-zip path")
+	check_eq(lock.dialogue.source, SRC, "source")
+	check(String(lock.dialogue.sha256).length() == 64, "sha256 recorded")
+	check(_has_msg(r, "installed dialogue 1.0.0"), "message installed dialogue")
+	check(_has_msg(r, "installed event-bus 0.1.0"), "message installed event-bus")
+	var again: Dictionary = await _install(w)
+	check(again.ok, "second install ok")
+	check(_has_msg(again, "dialogue 1.0.0 up to date"), "up to date message")
+
+
+func test_install_from_lock_is_exact() -> void:
+	var w := _world("exact")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var r: Dictionary = await _install(w)
+	check(r.ok, "ok")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "still 1.0.0 although 1.1.0 exists")
+	# A lock at 1.1.0 must be honored even though min mode would pick 1.0.0.
+	await w.ak.update("dialogue")
+	Installer.remove_tree(w.root + "/addons")
+	w.f.calls.clear()
+	r = await _install(w)
+	check(r.ok, "reinstall from lock ok " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.1.0", "lock's 1.1.0 installed")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus restored")
+	check_eq(_count(w.f, API + "tags?per_page=100&page=1"), 0, "no resolution (no tag listing)")
+
+
+func test_update_moves_within_range() -> void:
+	var w := _world("upd")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_save_enabled()
+	var r: Dictionary = await w.ak.update()
+	_restore_enabled()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.1.0", "dialogue 1.1.0")
+	check_eq(_lock(w).dialogue.version, "1.1.0", "locked 1.1.0")
+	check_eq(_lock(w).dialogue.url, ASSET_URL, "release asset url")
+	check_eq(_lock(w).dialogue.path, "dialogue/", "asset path")
+	check(_has_msg(r, "updated dialogue 1.0.0 -> 1.1.0"), "updated message")
+
+
+func test_remove_drops_orphans() -> void:
+	var w := _world("rm")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var r: Dictionary = await w.ak.remove("dialogue")
+	check(r.ok, "ok " + str(r.error))
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")), "dialogue gone")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/event-bus")), "event-bus gone")
+	check_eq(_lock(w).size(), 0, "lock empty")
+	check(FileAccess.file_exists(w.root + "/addonkit.lock"), "lock still written")
+	check(_has_msg(r, "removed event-bus"), "removed message")
+	check(not ConfigIO.read_deps(w.root + "/addonkit.cfg").deps.has("dialogue"), "manifest entry gone")
+
+
+func test_remove_keeps_required_and_rejects_unknown() -> void:
+	var w := _world("rmreq")
+	_manifest(w, {"dialogue": "^1.0.0", "event-bus": "^0.1.0"})
+	await _install(w)
+	check_eq(_lock(w)["event-bus"].requested_by, ["<root>", "dialogue"], "both request event-bus")
+	var r: Dictionary = await w.ak.remove("event-bus")
+	check(r.ok, "ok " + str(r.error))
+	check(_has_msg(r, "event-bus is still required by dialogue"), "still required message")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus kept")
+	check_eq(_lock(w)["event-bus"].requested_by, ["dialogue"], "only dialogue now")
+	r = await w.ak.remove("nope")
+	check(not r.ok, "unknown fails")
+	check(r.error.contains("nope") and r.error.contains("dialogue"), "names it and lists manifest: " + r.error)
+	_manifest(w, {"event-bus": "^0.1.0"})
+	var man := _text(w.root + "/addonkit.cfg")
+	w.f.routes[API + "tags?per_page=100&page=1"] = {"status": 500}
+	r = await w.ak.remove("dialogue")
+	check(not r.ok, "remove fails when GitHub is down")
+	check_eq(_text(w.root + "/addonkit.cfg"), man, "manifest entry restored")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue still installed")
+
+
+func test_why() -> void:
+	var w := _world("why")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var r: Dictionary = await w.ak.why("event-bus")
+	check(r.ok, "ok")
+	check(_has_msg(r, "dialogue") and _has_msg(r, "<root>"), "mentions dialogue and <root>")
+	check_eq(r.messages, PackedStringArray(["<root> -> dialogue -> event-bus"]), "chain")
+	r = await w.ak.why("ghost")
+	check(not r.ok and r.error.contains("ghost"), "unknown name errors")
+
+
+func test_outdated() -> void:
+	var w := _world("outd")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var before := _text(w.root + "/addonkit.lock")
+	var r: Dictionary = await w.ak.outdated()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.messages, PackedStringArray(["dialogue 1.0.0 -> 1.1.0"]), "dialogue outdated")
+	check_eq(_text(w.root + "/addonkit.lock"), before, "read-only")
+	await w.ak.update()
+	r = await w.ak.outdated()
+	check_eq(r.messages, PackedStringArray(["all addons are up to date"]), "up to date")
+
+
+func test_frozen_rejects_checksum_mismatch() -> void:
+	var w := _world("frzsha")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var missing: Dictionary = await _install(w, true)
+	check(not missing.ok, "missing lock fails")
+	check(missing.error.contains("addonkit.lock not found"), "missing lock message")
+	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock written")
+	await _install(w)
+	var cfg := ConfigFile.new()
+	cfg.load(w.root + "/addonkit.lock")
+	cfg.set_value("event-bus", "sha256", "".lpad(64, "0"))
+	cfg.save(w.root + "/addonkit.lock")
+	var lock_before := _text(w.root + "/addonkit.lock")
+	var marker: String = w.root + "/addons/dialogue/marker.txt"
+	var mf := FileAccess.open(marker, FileAccess.WRITE)
+	mf.store_string("m")
+	mf.close()
+	var r: Dictionary = await _install(w, true)
+	check(not r.ok, "fails")
+	check(r.error.contains("event-bus") and r.error.contains("checksum"), "names addon and checksum: " + r.error)
+	check(FileAccess.file_exists(marker), "dialogue folder untouched")
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus untouched")
+	check_eq(_text(w.root + "/addonkit.lock"), lock_before, "lock unchanged")
+
+
+func test_frozen_rejects_manifest_drift() -> void:
+	var w := _world("frzdrift")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_manifest(w, {"dialogue": "^1.1.0"})
+	var before := _text(w.root + "/addonkit.lock")
+	var r: Dictionary = await _install(w, true)
+	check(not r.ok, "fails")
+	check(r.error.contains("dialogue") and r.error.contains("without --frozen"), "names drift and next step: " + r.error)
+	check_eq(_text(w.root + "/addonkit.lock"), before, "lock unchanged")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "folder unchanged")
+
+
+func test_plugins_enabled() -> void:
+	var w := _world("plug")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	_save_enabled()
+	var r: Dictionary = await w.ak.install()
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "ok")
+	check(now.has(w.root + "/addons/dialogue/plugin.cfg"), "dialogue enabled")
+	check(now.has(w.root + "/addons/event-bus/plugin.cfg"), "event-bus enabled")
+
+
+func test_add_installs_and_failure_restores_manifest() -> void:
+	var w := _world("add")
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "^1.0.0", false)
+	check(r.ok, "add ok " + str(r.error))
+	check_eq(_installed(w, "event-bus"), "0.1.0", "subdependency installed")
+	check_eq(ConfigIO.read_deps(w.root + "/addonkit.cfg").deps.dialogue.version, "^1.0.0", "manifest entry")
+	var man := _text(w.root + "/addonkit.cfg")
+	var lock := _text(w.root + "/addonkit.lock")
+	r = await w.ak.add("ghost", SRC, "^1.0.0", false)
+	check(not r.ok, "ghost fails")
+	check(r.error.contains("ghost"), "names ghost")
+	check_eq(_text(w.root + "/addonkit.cfg"), man, "manifest restored")
+	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
+	r = await w.ak.add("dialogue", SRC, "^9.0.0", false)
+	check(not r.ok, "bad range for existing entry fails")
+	check_eq(_text(w.root + "/addonkit.cfg"), man, "previous entry restored")
+	for bad in ["../x", "a/b", ""]:
+		r = await w.ak.add(bad, SRC, "*", false)
+		check(not r.ok, "invalid name '%s' rejected" % bad)
+	r = await w.ak.add("x", "gitlab:a/b", "*", false)
+	check(not r.ok and r.error.contains("github:"), "invalid source rejected")
+	check_eq(_text(w.root + "/addonkit.cfg"), man, "manifest untouched by rejects")
+
+
+func test_add_unmanaged_folder_needs_adopt() -> void:
+	var w := _world("adopt")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.root + "/addons/event-bus"))
+	var f := FileAccess.open(w.root + "/addons/event-bus/mine.gd", FileAccess.WRITE)
+	f.store_string("mine")
+	f.close()
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "^1.0.0", false)
+	check(not r.ok, "refused")
+	check(r.error.contains("event-bus") and r.error.contains("--adopt"), "names folder and next step: " + r.error)
+	check_eq(_installed(w, "dialogue"), "<none>", "nothing installed")
+	check(FileAccess.file_exists(w.root + "/addons/event-bus/mine.gd"), "user folder intact")
+	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock")
+	check_eq(_text(w.root + "/addonkit.cfg"), "<absent>", "manifest restored to absent")
+	r = await w.ak.add("event-bus", SRC, "^0.1.0", true)
+	check(r.ok, "adopt ok " + str(r.error))
+	check_eq(_installed(w, "event-bus"), "0.1.0", "adopted")
+	check(not FileAccess.file_exists(w.root + "/addons/event-bus/mine.gd"), "replaced")
+
+
+func test_update_one_keeps_others() -> void:
+	var w := _world("upd1", ["event-bus-v0.1.1"])
+	_manifest(w, {"dialogue": "^1.0.0", "event-bus": "^0.1.0"})
+	await _install(w)
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus min")
+	var r: Dictionary = await w.ak.update("event-bus")
+	check(r.ok, "ok " + str(r.error))
+	check_eq(_installed(w, "event-bus"), "0.1.1", "event-bus updated")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue not upgraded")
+	r = await w.ak.update("dialogue")
+	check(r.ok, "ok " + str(r.error))
+	check_eq(_installed(w, "dialogue"), "1.1.0", "dialogue updated")
+	check_eq(_lock(w)["event-bus"].version, "0.1.1", "event-bus not downgraded")
+	check(_has_msg(r, "event-bus 0.1.1 up to date"), "unchanged pick is skipped: " + str(r.messages))
+	r = await w.ak.update("nope")
+	check(not r.ok and r.error.contains("nope"), "unknown name errors")
+
+
+func test_corrupt_lock_fails_everything() -> void:
+	var w := _world("corrupt")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var lf := FileAccess.open(w.root + "/addonkit.lock", FileAccess.WRITE)
+	lf.store_string("[dialogue]\nversion=\"1.0.0\"\n")
+	lf.close()
+	var man := _text(w.root + "/addonkit.cfg")
+	var lock := _text(w.root + "/addonkit.lock")
+	var results: Array = [
+		await _install(w), await _install(w, true), await w.ak.update(), await w.ak.update("dialogue"),
+		await w.ak.add("event-bus", SRC, "^0.1.0", false), await w.ak.remove("dialogue"),
+		await w.ak.why("dialogue"), await w.ak.outdated()]
+	for i in results.size():
+		check(not results[i].ok, "command %d fails" % i)
+		check(String(results[i].error).contains("missing key"), "command %d reports lock error: %s" % [i, results[i].error])
+	check_eq(_text(w.root + "/addonkit.cfg"), man, "manifest unchanged")
+	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
+	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons")), "no addons written")
+	check_eq(w.f.calls.size(), 0, "no network")
+
+
+func test_bytes_downloaded_once_per_url() -> void:
+	var w := _world("once")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	check_eq(_count(w.f, CODELOAD + "dialogue-v1.0.0"), 1, "dialogue zip once")
+	check_eq(_count(w.f, CODELOAD + "event-bus-v0.1.0"), 1, "event-bus zip once")
+	w.ak.cache_root = tmp_dir("ak_once_cache2")
+	w.f.calls.clear()
+	await w.ak.update()
+	check_eq(_count(w.f, ASSET_URL), 1, "asset zip once in update")
