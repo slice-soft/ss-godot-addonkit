@@ -394,7 +394,9 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		removed.append(name)
 		msgs.append("removed %s" % name)
-	# Only addons new to the lock whose folder did not exist before are enabled.
+	# Only addons new to the lock whose folder did not exist before are enabled,
+	# and only when the folder has a plugin.cfg (a library addon has no editor
+	# plugin to enable; the dock enables every name listed here).
 	# Addons the lock already managed, and an adopted folder, keep whatever
 	# state project.godot gives them (the user may have disabled them, or a
 	# fresh clone already lists them).
@@ -402,7 +404,8 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 	var updated := PackedStringArray()
 	for name in todo:
 		if not old.has(name) and name != adopt_name:
-			enable.append(name)
+			if Installer.has_plugin_cfg(addons_root, name):
+				enable.append(name)
 		elif old.has(name):
 			updated.append(name)
 	if manage_plugins and (not enable.is_empty() or not removed.is_empty()):

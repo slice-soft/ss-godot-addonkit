@@ -86,3 +86,21 @@ static func installed(w: Dictionary, name: String) -> String:
 
 static func text(path: String) -> String:
 	return FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else "<absent>"
+
+
+## Sets up a run that removes and installs at once: addonkit.lock manages only
+## "ghost" (a folder with a plugin.cfg) and the manifest asks for dialogue, so
+## the next install swaps in dialogue + event-bus, then calls before_remove
+## with ["ghost"] before the enable list is built. Tests use that hook to make
+## a freshly installed folder lose its plugin.cfg.
+static func ghost_run(w: Dictionary) -> void:
+	var dir: String = w.root + "/addons/ghost"
+	DirAccess.make_dir_recursive_absolute(dir)
+	var f := FileAccess.open(dir + "/plugin.cfg", FileAccess.WRITE)
+	f.store_string(plugin("ghost", ""))
+	f.close()
+	ConfigIO.write_lock(w.root + "/addonkit.lock", {"ghost": {
+		"version": "1.0.0", "source": SRC, "tag": "ghost-v1.0.0",
+		"url": "https://codeload.github.com/acme/kit/zip/refs/tags/ghost-v1.0.0",
+		"sha256": "00", "path": "", "requested_by": ["root"]}})
+	manifest(w, {"dialogue": "^1.0.0"})

@@ -341,3 +341,18 @@ func test_failure_after_disabling_warns() -> void:
 	t.logs.clear()
 	r = await t.ctl.run("remove", ["dialogue"])
 	check_eq(_errors(t), ["dialogue: cannot delete it."], "no warning when nothing was disabled")
+
+
+func test_never_enables_addon_without_plugin_cfg() -> void:
+	var t := _setup("dc_nocfg")
+	KitWorld.ghost_run(t.w)
+	t.bridge.enabled = {"ghost": true}
+	var root: String = t.w.root
+	# Disabling ghost happens in before_remove, after the swap and before the
+	# enable list is built: event-bus loses its plugin.cfg right then.
+	t.bridge.on_set = func(name: String, on: bool) -> void:
+		if name == "ghost" and not on:
+			DirAccess.remove_absolute(root + "/addons/event-bus/plugin.cfg")
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check_eq(t.bridge.sets(), [["ghost", false], ["dialogue", true]], "no set_plugin_enabled for event-bus")

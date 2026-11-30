@@ -903,3 +903,21 @@ func test_status_corrupt_lock() -> void:
 	check(String(st.error).contains("addonkit.lock"), "error mentions addonkit.lock: " + st.error)
 	check_eq(st.rows.size(), 0, "no rows")
 	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
+
+
+func test_enable_skips_addons_without_plugin_cfg() -> void:
+	# The archive locator only installs folders with a plugin.cfg, so a folder
+	# without one can only show up if it loses it mid-run; the enable list
+	# still only names addons whose <addons_root>/<n>/plugin.cfg exists, so the
+	# dock (which enables every listed name) and the CLI agree.
+	var w := _world("noplugincfg")
+	KitWorld.ghost_run(w)
+	w.ak.manage_plugins = false
+	var root: String = w.root
+	w.ak.before_remove = func(_names: PackedStringArray) -> void:
+		DirAccess.remove_absolute(root + "/addons/event-bus/plugin.cfg")
+	var r: Dictionary = await _install(w)
+	check(r.ok, "install ok " + str(r.error))
+	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus installed")
+	check_eq(r.enable, PackedStringArray(["dialogue"]), "enable skips the folder without plugin.cfg")
+	check_eq(r.disable, PackedStringArray(["ghost"]), "ghost removed")

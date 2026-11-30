@@ -229,6 +229,12 @@ static func update_plugin_list(enable: PackedStringArray, disable: PackedStringA
 	return {"ok": true, "error": ""}
 
 
+## True when <addons_root>/<name>/plugin.cfg exists (the addon has an editor
+## plugin that can be enabled).
+static func has_plugin_cfg(addons_root: String, name: String) -> bool:
+	return FileAccess.file_exists(addons_root.path_join(name).path_join("plugin.cfg"))
+
+
 static func _edit_list(list: PackedStringArray, enable: PackedStringArray, disable: PackedStringArray, addons_root: String) -> PackedStringArray:
 	var out := PackedStringArray()
 	var drop := {}
@@ -239,7 +245,7 @@ static func _edit_list(list: PackedStringArray, enable: PackedStringArray, disab
 			out.append(e)
 	for n in enable:
 		var cfg := addons_root.path_join(n).path_join("plugin.cfg")
-		if FileAccess.file_exists(cfg) and not out.has(cfg) and not drop.has(cfg):
+		if has_plugin_cfg(addons_root, n) and not out.has(cfg) and not drop.has(cfg):
 			out.append(cfg)
 	return out
 
