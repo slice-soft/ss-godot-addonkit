@@ -14,6 +14,9 @@ extends RefCounted
 ##      editor_plugins/enabled (only that line of project.godot). Addons
 ##      already in the lock (reinstalled or updated) and an adopted folder keep
 ##      whatever enabled state project.godot has.
+##      Every command result also carries enable / disable / updated (sorted
+##      names: new to the lock, removed, and re-swapped addons that were
+##      already locked), empty when nothing applies or on failure.
 ##   5. after success, cached zips of urls no longer in the lock are pruned
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
@@ -30,6 +33,13 @@ const ROOT := "<root>"
 var staging_root := "user://addonkit/staging"
 var cache_root := "user://addonkit/cache"
 var save_project_settings := true
+## When false, the core never touches editor_plugins/enabled (neither
+## ProjectSettings nor project.godot); the editor dock enables and disables
+## plugins itself, using the enable / disable lists of the result.
+var manage_plugins := true
+## Optional hook: called once, synchronously, with the names about to be
+## uninstalled, before the first folder is deleted.
+var before_remove: Callable
 
 var manifest_path: String
 var lock_path: String
@@ -330,9 +340,13 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
 		wrote_lock = true
 	var removed := PackedStringArray()
+	var doomed := PackedStringArray()
 	for name in _sorted(old):
-		if target.has(name):
-			continue
+		if not target.has(name):
+			doomed.append(name)
+	if not doomed.is_empty() and before_remove.is_valid():
+		before_remove.call(doomed)
+	for name in doomed:
 		if inst.uninstall(name) != OK:
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
 		removed.append(name)
@@ -342,10 +356,13 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 	# state project.godot gives them (the user may have disabled them, or a
 	# fresh clone already lists them).
 	var enable := PackedStringArray()
+	var updated := PackedStringArray()
 	for name in todo:
 		if not old.has(name) and name != adopt_name:
 			enable.append(name)
-	if not enable.is_empty() or not removed.is_empty():
+		elif old.has(name):
+			updated.append(name)
+	if manage_plugins and (not enable.is_empty() or not removed.is_empty()):
 		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
 		if not p.ok:
 			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
@@ -354,7 +371,7 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		for name in new_lock:
 			keep.append(new_lock[name].url)
 		provider.prune(keep)
-	return {"ok": true, "messages": msgs, "error": ""}
+	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated}
 
 
 ## After a phase-2 failure: addons swapped in this run that are new to the lock
@@ -429,4 +446,5 @@ static func _sorted(d: Dictionary) -> Array:
 
 
 static func _fail(error: String, messages: PackedStringArray = PackedStringArray()) -> Dictionary:
-	return {"ok": false, "messages": messages, "error": error}
+	return {"ok": false, "messages": messages, "error": error,
+		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray()}

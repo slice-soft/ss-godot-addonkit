@@ -798,3 +798,57 @@ func test_update_enables_new_transitive_dep() -> void:
 	check(after.contains(w.root + "/addons/extra/plugin.cfg"), "new transitive dep enabled")
 	check(not after.contains(w.root + "/addons/dialogue/plugin.cfg"), "disabled dialogue stays disabled")
 	check(after.contains(eb), "event-bus kept")
+
+
+func test_manage_plugins_off_leaves_project_alone() -> void:
+	var w := _world("mgoff")
+	var pg := _project(w, ["res://addons/user/plugin.cfg"])
+	var before := _text(pg)
+	w.ak.save_project_settings = true
+	w.ak.manage_plugins = false
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["x"]))
+	var r: Dictionary = await w.ak.add("dialogue", SRC, "", false)
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "add ok " + str(r.error))
+	check_eq(_text(pg), before, "project.godot byte-identical")
+	check_eq(now, PackedStringArray(["x"]), "ProjectSettings unchanged")
+	check_eq(r.enable, PackedStringArray(["dialogue", "event-bus"]), "enable lists new addons")
+	check_eq(r.disable, PackedStringArray(), "disable empty")
+	check_eq(r.updated, PackedStringArray(), "updated empty")
+
+
+func test_before_remove_called_before_delete() -> void:
+	var w := _world("brm")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	var seen := {"calls": 0, "names": PackedStringArray(), "existed": []}
+	var root: String = w.root
+	w.ak.before_remove = func(names: PackedStringArray) -> void:
+		seen.calls += 1
+		seen.names = names
+		for n in names:
+			seen.existed.append(DirAccess.dir_exists_absolute(root + "/addons/" + n))
+	_save_enabled()
+	var r: Dictionary = await w.ak.remove("dialogue")
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check_eq(seen.calls, 1, "called once")
+	check_eq(seen.names, PackedStringArray(["dialogue", "event-bus"]), "names")
+	check_eq(seen.existed, [true, true], "folders existed at call time")
+	check_eq(_installed(w, "dialogue"), "<none>", "deleted after")
+	check_eq(r.disable, PackedStringArray(["dialogue", "event-bus"]), "disable lists removed")
+
+
+func test_result_lists_updated() -> void:
+	var w := _world("updlist")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_save_enabled()
+	var r: Dictionary = await w.ak.update("dialogue")
+	_restore_enabled()
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.updated, PackedStringArray(["dialogue"]), "updated")
+	check_eq(r.enable, PackedStringArray(), "enable empty")
+	check_eq(r.disable, PackedStringArray(), "disable empty")
