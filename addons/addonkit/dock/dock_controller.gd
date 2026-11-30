@@ -122,6 +122,12 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 	return r
 
 
+## Asks the editor to restart (the dock's "Restart editor" button). Never
+## called on the controller's own initiative.
+func restart_editor() -> void:
+	_bridge.restart_editor()
+
+
 func _new_kit():
 	var kit = _make_kit.call(pick_token(_bridge.get_token(), OS.get_environment("GITHUB_TOKEN")))
 	kit.manage_plugins = false
