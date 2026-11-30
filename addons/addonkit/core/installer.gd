@@ -112,7 +112,11 @@ static func _move(from: String, to: String) -> int:
 	return OK
 
 
-func install_one(name: String, url: String, expected_sha: String, path_hint: String, adopt: bool, lock: Dictionary) -> Dictionary:
+## verify, when valid, is called as verify.call(loc) with the located addon
+## ({prefix, plugin_cfg_text}) before anything is extracted; a non-empty
+## returned String refuses the archive. A refused archive (no matching addon
+## folder, or verify said no) fails with "rejected": true and nothing changed.
+func install_one(name: String, url: String, expected_sha: String, path_hint: String, adopt: bool, lock: Dictionary, verify: Callable = Callable()) -> Dictionary:
 	if not valid_name(name):
 		return _fail("\"%s\": not a valid addon name. Fix the key in addonkit.cfg / addonkit.lock." % name)
 	var live := _addons_root.path_join(name)
@@ -147,9 +151,12 @@ func install_one(name: String, url: String, expected_sha: String, path_hint: Str
 		return _fail("%s: cannot write %s." % [name, zip_path])
 
 	var loc := Archive.locate(zip_path, name, path_hint)
-	if not loc.ok:
+	var why: String = loc.error if not loc.ok else (str(verify.call(loc)) if verify.is_valid() else "")
+	if why != "":
 		DirAccess.remove_absolute(zip_path)
-		return _fail(loc.error)
+		var rejected := _fail(why)
+		rejected["rejected"] = true
+		return rejected
 	var ex := Archive.extract(zip_path, loc.prefix, new_dir)
 	DirAccess.remove_absolute(zip_path)
 	if not ex.ok:

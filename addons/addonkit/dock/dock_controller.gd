@@ -168,6 +168,7 @@ func apply_self_update(version: String) -> Dictionary:
 	var r: Dictionary = await su.apply(version)
 	if r.get("ok", false):
 		log_line.emit("addonkit updated to %s. Restart the editor to load it." % version, false)
+		await _bridge.scan()
 		restart_suggested.emit(PackedStringArray([SELF_NAME]))
 	else:
 		log_line.emit(str(r.get("error", "")), true)

@@ -112,7 +112,9 @@ func test_apply_bad_zip_keeps_old() -> void:
 	w.f.routes[SelfWorld.CODELOAD + "addonkit-v0.2.0"] = {"status": 200, "bytes": SelfWorld.bad_zip(w.src)}
 	var r: Dictionary = await w.su.apply("0.2.0")
 	check_eq(r.ok, false, "not ok")
-	check(str(r.error).contains("unchanged"), "error says the install is unchanged: " + str(r.error))
+	check(str(r.error).contains("the downloaded archive is not addonkit 0.2.0; nothing was changed."), "no plugin.cfg: not addonkit: " + str(r.error))
+	check(not str(r.error).contains("addonkit.cfg"), "error does not mention addonkit.cfg: " + str(r.error))
+	check(not str(r.error).contains("`path`"), "error does not give `path` advice: " + str(r.error))
 	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "old plugin.cfg intact")
 	check_eq(SelfWorld.text(w.addons + "/addonkit/old_only.txt"), "only in 0.1.0", "old files intact")
 	check_eq(SelfWorld.text(w.root + "/addonkit.cfg"), SelfWorld.CFG_TEXT, "addonkit.cfg byte-identical")
@@ -121,7 +123,48 @@ func test_apply_bad_zip_keeps_old() -> void:
 	w.f.routes[SelfWorld.CODELOAD + "addonkit-v0.2.0"] = {"status": 500}
 	r = await SelfWorld.make(w, w.f).apply("0.2.0")
 	check_eq(r.ok, false, "download failure not ok")
+	check(not str(r.error).contains("addonkit.cfg"), "download error does not mention addonkit.cfg: " + str(r.error))
+	check(str(r.error).begins_with("addonkit self-update failed: download failed:"), "download error text: " + str(r.error))
+	check(str(r.error).ends_with("; the installed addonkit is unchanged."), "download error says unchanged: " + str(r.error))
 	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "still intact")
+
+
+## Serves `bytes` as the v0.2.0 archive, applies 0.2.0 and checks it was
+## refused as "not addonkit 0.2.0" with the old folder intact.
+func _refused(w: Dictionary, bytes: PackedByteArray, what: String) -> void:
+	w.f.routes[SelfWorld.CODELOAD + "addonkit-v0.2.0"] = {"status": 200, "bytes": bytes}
+	var r: Dictionary = await SelfWorld.make(w, w.f).apply("0.2.0")
+	check_eq(r.ok, false, what + ": refused")
+	check(str(r.error).contains("the downloaded archive is not addonkit 0.2.0; nothing was changed."), what + ": error text: " + str(r.error))
+	check(not str(r.error).contains("addonkit.cfg"), what + ": no addonkit.cfg advice")
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", what + ": old plugin.cfg intact")
+	check_eq(SelfWorld.text(w.addons + "/addonkit/old_only.txt"), "only in 0.1.0", what + ": old files intact")
+	check_eq(SelfWorld.text(w.addons + "/addonkit/version.txt"), "0.1.0", what + ": old version.txt intact")
+	check_eq(_listing(w.staging), [], what + ": staging cleaned up")
+
+
+func test_apply_refuses_root_plugin_cfg() -> void:
+	var w := SelfWorld.world(self, "rootcfg")
+	await _refused(w, SelfWorld.zip_of(w.src, "root.zip", {
+		"plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"version.txt": "0.2.0"}), "root-level plugin.cfg")
+	await _refused(w, SelfWorld.zip_of(w.src, "flat.zip", {
+		"addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0"),
+		"addonkit/version.txt": "0.2.0"}), "addonkit/ without addons/")
+
+
+func test_apply_refuses_other_name_or_version() -> void:
+	var w := SelfWorld.world(self, "othercfg")
+	var top := "ss-godot-addonkit-addonkit-v0.2.0/"
+	await _refused(w, SelfWorld.zip_of(w.src, "name.zip", {
+		top + "addons/addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.2.0").replace("name=\"addonkit\"", "name=\"evil\""),
+		top + "addons/addonkit/version.txt": "0.2.0"}), "other name")
+	await _refused(w, SelfWorld.zip_of(w.src, "version.zip", {
+		top + "addons/addonkit/plugin.cfg": SelfWorld.plugin_cfg("0.1.5"),
+		top + "addons/addonkit/version.txt": "0.1.5"}), "other version")
+	await _refused(w, SelfWorld.zip_of(w.src, "noversion.zip", {
+		top + "addons/addonkit/plugin.cfg": "[plugin]\nname=\"addonkit\"\n",
+		top + "addons/addonkit/version.txt": "?"}), "no version")
 
 
 # --- controller -------------------------------------------------------------------
@@ -186,6 +229,7 @@ func test_controller_apply() -> void:
 	check_eq(t.bridge.restarts, 0, "never restarts on its own")
 	check_eq(t.busy, [true, false], "busy on then off")
 	check_eq(t.logs, [["addonkit updated to 0.2.0. Restart the editor to load it.", false]], "logged")
+	check_eq(t.bridge.scans, 1, "editor rescanned after the update")
 
 
 func test_controller_apply_failure() -> void:
@@ -194,6 +238,7 @@ func test_controller_apply_failure() -> void:
 	var r: Dictionary = await t.ctl.apply_self_update("0.2.0")
 	check_eq(r.ok, false, "not ok")
 	check_eq(t.restart, [], "no restart suggested")
+	check_eq(t.bridge.scans, 0, "no rescan after a failure")
 	check_eq(t.logs.size(), 1, "one line")
 	check_eq(t.logs[0][1], true, "logged as error")
 	check_eq(SelfUpdate.installed_version(t.w.addons), "0.1.0", "intact")

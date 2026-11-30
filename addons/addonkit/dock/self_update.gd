@@ -12,6 +12,9 @@ const Semver = preload("res://addons/addonkit/core/semver.gd")
 
 const SOURCE := "github:slice-soft/ss-godot-addonkit"
 const NAME := "addonkit"
+## The only folder of a release archive the self-update installs from.
+const PATH_HINT := "addons/addonkit"
+const NOT_ADDONKIT := "addonkit self-update failed: the downloaded archive is not addonkit %s; nothing was changed."
 
 var _fetcher
 var _addons_root: String
@@ -74,13 +77,40 @@ func apply(version: String) -> Dictionary:
 	var src := SourceGithub.new(_fetcher)
 	var dl: Dictionary = await src.download_url(NAME, _spec(), tag)
 	if not dl.ok:
-		return {"ok": false, "error": "%s; the installed addonkit is unchanged." % dl.error}
+		return _failed(dl.error)
 	var inst := Installer.new(_fetcher, _addons_root, _staging_root)
-	# adopt: the folder is ours, and it is never in the lock.
-	var r: Dictionary = await inst.install_one(NAME, dl.url, "", "", true, {})
+	# adopt: the folder is ours, and it is never in the lock. Strict path: only
+	# addons/addonkit of the archive, and only when its plugin.cfg says it is
+	# addonkit at exactly the requested version (checked before the swap).
+	var r: Dictionary = await inst.install_one(NAME, dl.url, "", PATH_HINT, true, {},
+		func(loc: Dictionary) -> String: return "" if is_addonkit(str(loc.plugin_cfg_text), want) else "not addonkit")
+	if r.get("rejected", false):
+		return {"ok": false, "error": NOT_ADDONKIT % Semver.to_str(want)}
 	if not r.ok:
-		return {"ok": false, "error": "%s The installed addonkit is unchanged." % r.error}
+		return _failed(r.error)
 	return {"ok": true, "error": ""}
+
+
+## True when plugin.cfg text has [plugin] name "addonkit" and version `want`.
+static func is_addonkit(plugin_cfg_text: String, want: Dictionary) -> bool:
+	var cfg := ConfigFile.new()
+	if cfg.parse(plugin_cfg_text) != OK:
+		return false
+	if str(cfg.get_value("plugin", "name", "")).strip_edges() != NAME:
+		return false
+	var v := Semver.parse(str(cfg.get_value("plugin", "version", "")).strip_edges())
+	return v.ok and Semver.compare(v, want) == 0
+
+
+## A self-update error: the reason without advice about addonkit.cfg (which the
+## self-update never uses), and a note that nothing changed.
+static func _failed(reason: String) -> Dictionary:
+	var kept := PackedStringArray()
+	for sentence in reason.strip_edges().trim_suffix(".").split(". "):
+		if not sentence.contains("addonkit.cfg") and not sentence.contains("addonkit.lock") and sentence.strip_edges() != "":
+			kept.append(sentence.strip_edges())
+	var why := ". ".join(kept).trim_prefix(NAME + ": ")
+	return {"ok": false, "error": "addonkit self-update failed: %s; the installed addonkit is unchanged." % why}
 
 
 func _releases() -> Dictionary:

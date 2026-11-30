@@ -55,6 +55,13 @@ static func bad_zip(dir: String) -> PackedByteArray:
 	return FileAccess.get_file_as_bytes(path)
 
 
+## A zip of arbitrary {in-zip path: text} entries; returns its bytes.
+static func zip_of(dir: String, file: String, files: Dictionary) -> PackedByteArray:
+	var path := dir + "/" + file
+	ZipBuilder.build(path, files)
+	return FileAccess.get_file_as_bytes(path)
+
+
 static func world(suite, id: String) -> Dictionary:
 	var root: String = suite.tmp_dir("su_" + id)
 	var src: String = suite.tmp_dir("su_" + id + "_src")

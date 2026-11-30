@@ -421,3 +421,23 @@ func test_copy_tree_does_not_follow_symlink() -> void:
 	check(not DirAccess.dir_exists_absolute(to.path_join(".link")), "symlinked folder not followed")
 	check_eq(Installer.remove_tree(dir + "/from"), OK, "remove with hidden symlink ok")
 	check(FileAccess.file_exists(dir + "/target/t.gd"), "target intact")
+
+
+func test_verify_refuses_before_swap() -> void:
+	var s := _setup("verify")
+	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, _v({"old.gd": "1"}))}
+	check((await s.inst.install_one("foo", URL, "", "", false, {})).ok, "v1 ok")
+	s.f.routes[URL] = {"status": 200, "bytes": _zip_bytes(s.src, _v({"new.gd": "2"}))}
+	var seen := []
+	var r: Dictionary = await s.inst.install_one("foo", URL, "", "", true, {},
+		func(loc: Dictionary) -> String:
+			seen.append([loc.prefix, loc.plugin_cfg_text])
+			return "nope")
+	check_eq([r.ok, r.error, r.get("rejected", false)], [false, "nope", true], "refused by verify")
+	check_eq(seen, [["foo/", "[plugin]\nname=\"foo\"\n"]], "verify saw the located plugin.cfg")
+	check(FileAccess.file_exists(s.root + "/foo/old.gd"), "old files kept")
+	check(not FileAccess.file_exists(s.root + "/foo/new.gd"), "nothing new")
+	check(not FileAccess.file_exists(s.staging + "/foo.zip"), "zip removed")
+	r = await s.inst.install_one("foo", URL, "", "", true, {}, func(_loc: Dictionary) -> String: return "")
+	check(r.ok and FileAccess.file_exists(s.root + "/foo/new.gd"), "accepted by verify")
+	check_eq(r.get("rejected", false), false, "not rejected")

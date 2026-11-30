@@ -283,6 +283,8 @@ func test_self_update_button_flow() -> void:
 	check_eq(SelfWorld.SelfUpdate.installed_version(sw.addons), "0.1.0", "nothing applied before confirming")
 	dlg.confirmed.emit()
 	await _wait(t)
+	# The view's handler resumes after the controller returns (one frame on).
+	await process_frame
 	check_eq(SelfWorld.SelfUpdate.installed_version(sw.addons), "0.2.0", "applied after confirming")
 	check_eq(_n(dock, "RestartBar").visible, true, "restart bar shown")
 	check(_n(dock, "RestartLabel").text.ends_with(": addonkit"), "restart bar names addonkit: " + _n(dock, "RestartLabel").text)
