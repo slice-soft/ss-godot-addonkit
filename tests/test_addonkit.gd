@@ -852,3 +852,93 @@ func test_result_lists_updated() -> void:
 	check_eq(r.updated, PackedStringArray(["dialogue"]), "updated")
 	check_eq(r.enable, PackedStringArray(), "enable empty")
 	check_eq(r.disable, PackedStringArray(), "disable empty")
+
+
+func _row(st: Dictionary, name: String) -> Dictionary:
+	for r in st.rows:
+		if r.name == name:
+			return r
+	return {}
+
+
+func test_status_empty_project() -> void:
+	var w := _world("st_empty")
+	var st: Dictionary = w.ak.status()
+	check(st.ok, "ok")
+	check_eq(st.rows.size(), 0, "no rows")
+	check_eq(w.f.calls.size(), 0, "no network")
+	check(not FileAccess.file_exists(w.root + "/addonkit.cfg"), "nothing written")
+
+
+func test_status_after_install() -> void:
+	var w := _world("st_inst")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "install ok " + str(r.error))
+	var calls: int = w.f.calls.size()
+	var st: Dictionary = w.ak.status()
+	check(st.ok, "ok")
+	check_eq(st.rows.size(), 2, "two rows")
+	check_eq(st.rows[0].name, "dialogue", "sorted: dialogue first")
+	var d := _row(st, "dialogue")
+	check_eq(d.range, "^1.0.0", "dialogue range")
+	check_eq(d.locked, "1.0.0", "dialogue locked (minimal version)")
+	check_eq(d.source, SRC, "dialogue source")
+	check_eq(d.state, "installed", "dialogue state")
+	check_eq(d.requested_by, PackedStringArray(), "dialogue requested_by drops <root>")
+	var e := _row(st, "event-bus")
+	check_eq(e.range, "", "transitive range empty")
+	check_eq(e.requested_by, PackedStringArray(["dialogue"]), "event-bus requested_by")
+	check_eq(e.state, "installed", "event-bus state")
+	check_eq(w.f.calls.size(), calls, "status makes no network calls")
+
+
+func test_status_missing_folder() -> void:
+	var w := _world("st_missing")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	_rm_dir(w.root + "/addons/event-bus")
+	var st: Dictionary = w.ak.status()
+	check_eq(_row(st, "event-bus").state, "missing", "event-bus missing")
+	check_eq(_row(st, "dialogue").state, "installed", "dialogue installed")
+
+
+func _rm_dir(p: String) -> void:
+	_remove_recursive(ProjectSettings.globalize_path(p))
+
+
+func test_status_manifest_only() -> void:
+	var w := _world("st_manonly")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var st: Dictionary = w.ak.status()
+	check(st.ok, "ok")
+	check_eq(st.rows.size(), 1, "one row")
+	var d := _row(st, "dialogue")
+	check_eq(d.state, "needs install", "needs install")
+	check_eq(d.locked, "", "not locked")
+	check_eq(d.range, "^1.0.0", "range")
+	check_eq(d.source, SRC, "source from manifest")
+
+
+func test_status_unused_lock_entry() -> void:
+	var w := _world("st_unused")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	await _install(w)
+	ConfigIO.remove_manifest_entry(w.root + "/addonkit.cfg", "dialogue")
+	var st: Dictionary = w.ak.status()
+	check_eq(_row(st, "dialogue").state, "unused", "dialogue unused")
+	check_eq(_row(st, "event-bus").state, "unused", "event-bus unused")
+
+
+func test_status_corrupt_lock() -> void:
+	var w := _world("st_corrupt")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	var lf := FileAccess.open(w.root + "/addonkit.lock", FileAccess.WRITE)
+	lf.store_string("[dialogue]\nversion=\"1.0.0\"\n")
+	lf.close()
+	var lock := _text(w.root + "/addonkit.lock")
+	var st: Dictionary = w.ak.status()
+	check(not st.ok, "not ok")
+	check(String(st.error).contains("addonkit.lock"), "error mentions addonkit.lock: " + st.error)
+	check_eq(st.rows.size(), 0, "no rows")
+	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")

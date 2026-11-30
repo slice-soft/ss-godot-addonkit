@@ -172,6 +172,49 @@ func why(name: String) -> Dictionary:
 	return {"ok": true, "messages": LockPlan.why_paths(st.lock, name), "error": ""}
 
 
+## Synchronous and offline: one row per manifest or lock name, sorted by name,
+## for the editor dock's table. {ok, error, rows}; each row is
+## {name, range, source, locked, requested_by, state}. range is the manifest
+## range ("" for a transitive dependency); locked is the lock version or "".
+## state: "unused" (locked, nothing reaches it), "needs install" (the manifest
+## wants it and the lock does not cover it), "missing" (locked but its folder is
+## gone), else "installed". Writes nothing.
+func status() -> Dictionary:
+	var st := _load()
+	if not st.ok:
+		return {"ok": false, "error": st.error, "rows": []}
+	var drifting := {}
+	for line in LockPlan.drift(st.manifest, st.lock):
+		drifting[line.get_slice(" (", 0)] = true
+	var names := {}
+	for name in st.manifest:
+		names[name] = true
+	for name in st.lock:
+		names[name] = true
+	var rows: Array = []
+	for name in _sorted(names):
+		var spec: Dictionary = st.manifest.get(name, {})
+		var e: Dictionary = st.lock.get(name, {})
+		var by := PackedStringArray()
+		for r in e.get("requested_by", []):
+			if r != ROOT:
+				by.append(r)
+		var state := "installed"
+		if drifting.has(name):
+			state = "needs install" if st.manifest.has(name) else "unused"
+		elif not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(addons_root.path_join(name))):
+			state = "missing"
+		rows.append({
+			"name": name,
+			"range": str(spec.get("version", "")) if st.manifest.has(name) else "",
+			"source": str(spec.get("source", e.get("source", ""))),
+			"locked": str(e.get("version", "")),
+			"requested_by": by,
+			"state": state,
+		})
+	return {"ok": true, "error": "", "rows": rows}
+
+
 ## Reads only tag lists (no archive downloads). For each locked addon:
 ## "name current -> wanted", wanted being the highest version its manifest
 ## range allows (latest for a transitive dependency), plus
