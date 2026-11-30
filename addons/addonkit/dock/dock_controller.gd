@@ -18,7 +18,10 @@ signal restart_suggested(names: PackedStringArray)
 const SELF_NAME := "addonkit"
 const SELF_ERROR := "addonkit cannot manage itself from the dock; update it from the Asset Store or with the CLI."
 const DISABLED_WARNING := "Some plugins may have been disabled; check Project Settings > Plugins."
+const LISTED_ERROR := "addonkit is listed in addonkit.cfg or addonkit.lock; remove that entry by hand. addonkit updates itself from the dock footer, not through the lock."
 const CHANGING := ["install", "add", "update", "remove"]
+## cmd -> the minimum number of args it needs.
+const MIN_ARGS := {"install": 0, "add": 4, "update": 0, "remove": 1, "why": 1, "outdated": 0}
 
 var busy := false
 
@@ -40,8 +43,11 @@ static func pick_token(setting: String, env: String) -> String:
 	return s if s != "" else env.strip_edges()
 
 
-## Reloads the table from status(); addonkit itself is never listed.
+## Reloads the table from status(); addonkit itself is never listed. Does
+## nothing while a command runs (the run refreshes when it ends).
 func refresh() -> void:
+	if busy:
+		return
 	_refresh(_new_kit())
 
 
@@ -63,13 +69,23 @@ func _refresh(kit) -> void:
 func run(cmd: String, args: Array = []) -> Dictionary:
 	if busy:
 		return _result("busy")
-	if cmd in ["add", "update", "remove"] and not args.is_empty() and str(args[0]) == SELF_NAME:
-		log_line.emit(SELF_ERROR, true)
-		return _result(SELF_ERROR)
+	if not MIN_ARGS.has(cmd):
+		return _refuse("unknown command: %s" % cmd)
+	if args.size() < MIN_ARGS[cmd]:
+		return _refuse("missing arguments for %s" % cmd)
+	if cmd in ["add", "update", "remove"] and not args.is_empty() and str(args[0]).strip_edges() == SELF_NAME:
+		return _refuse(SELF_ERROR)
+	var kit = _new_kit()
+	# Any install/add/update/remove rewrites every locked addon and drops
+	# orphans, so an addonkit entry in the cfg or lock would replace or delete
+	# the running plugin. status() is offline and writes nothing.
+	if cmd in CHANGING:
+		for row in kit.status().get("rows", []):
+			if row.name == SELF_NAME:
+				return _refuse(LISTED_ERROR)
 	busy = true
 	busy_changed.emit(true)
 	_disabled_any = false
-	var kit = _new_kit()
 	var r: Dictionary
 	match cmd:
 		"install":
@@ -84,8 +100,6 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 			r = await kit.why(str(args[0]))
 		"outdated":
 			r = await kit.outdated()
-		_:
-			r = _result("unknown command: %s" % cmd)
 	for m in r.get("messages", []):
 		log_line.emit(str(m), false)
 	if not r.get("ok", false):
@@ -120,6 +134,12 @@ func _disable_enabled(names: PackedStringArray) -> void:
 		if _bridge.is_plugin_enabled(n):
 			_bridge.set_plugin_enabled(n, false)
 			_disabled_any = true
+
+
+## Logs error and returns it as a failed result; nothing runs.
+func _refuse(error: String) -> Dictionary:
+	log_line.emit(error, true)
+	return _result(error)
 
 
 static func _result(error: String) -> Dictionary:
