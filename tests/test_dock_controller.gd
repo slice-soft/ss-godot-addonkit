@@ -8,7 +8,7 @@ const FakeBridge = preload("res://tests/fake_bridge.gd")
 
 const SRC := KitWorld.SRC
 const ENABLED := "editor_plugins/enabled"
-const SELF_ERROR := "addonkit cannot manage itself from the dock; update it from the Asset Store or with the CLI."
+const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check for addonkit updates\" in the dock footer."
 const LISTED_ERROR := "addonkit is listed in addonkit.cfg or addonkit.lock; remove that entry by hand. addonkit updates itself from the dock footer, not through the lock."
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 

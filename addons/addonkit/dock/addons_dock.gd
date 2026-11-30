@@ -9,6 +9,9 @@ const ROOT := "<root>"
 const HINT := "No addons yet. Use Add to install one from GitHub."
 const REMOVE_TEXT := "Remove %s? Its folder res://addons/%s and any dependencies nothing else needs will be deleted."
 const RESTART_TEXT := "Restart the editor to load the new version of: %s"
+const CHECK_SELF_TEXT := "Check for addonkit updates"
+const SELF_UPDATE_TEXT := "Update addonkit to %s"
+const SELF_DIALOG_TEXT := "Update addonkit from %s to %s? Its folder res://addons/addonkit is replaced (addonkit.cfg and addonkit.lock are not touched); restart the editor afterwards."
 
 var _ctl
 var _busy := false
@@ -16,6 +19,8 @@ var _busy := false
 ## empty-state hint stays hidden then (the log explains the empty table).
 var _had_error := false
 var _remove_name := ""
+## The newer release the last check found; "" when there is none.
+var _self_latest := ""
 
 var _toolbar_buttons: Array[Button] = []
 var _row_buttons: Array[Button] = []
@@ -33,6 +38,10 @@ var _adopt_check: CheckBox
 var _remove_dialog: ConfirmationDialog
 var _why_dialog: AcceptDialog
 var _why_tree: Tree
+var _version_label: Label
+var _check_self_button: Button
+var _self_update_button: Button
+var _self_update_dialog: ConfirmationDialog
 
 
 func _init() -> void:
@@ -48,6 +57,7 @@ func setup(controller) -> void:
 	_ctl.rows_changed.connect(_on_rows)
 	_ctl.restart_suggested.connect(_on_restart_suggested)
 	_busy = _ctl.busy
+	_show_version(_ctl.self_version())
 	_update_buttons()
 	_refresh()
 
@@ -138,6 +148,7 @@ func _build() -> void:
 	_log.custom_minimum_size = Vector2(0, 100)
 	add_child(_log)
 
+	_build_self_update_bar()
 	_build_add_dialog()
 	_remove_dialog = ConfirmationDialog.new()
 	_remove_dialog.name = "RemoveDialog"
@@ -154,6 +165,27 @@ func _build() -> void:
 	_why_dialog.add_child(_why_tree)
 	add_child(_why_dialog)
 	_update_buttons()
+
+
+## Footer: the installed addonkit version and its self-update (no network call
+## until the check button is pressed).
+func _build_self_update_bar() -> void:
+	var bar := HBoxContainer.new()
+	bar.name = "SelfUpdateBar"
+	add_child(bar)
+	_version_label = Label.new()
+	_version_label.name = "VersionLabel"
+	_version_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(_version_label)
+	_show_version("")
+	_check_self_button = _button(bar, "CheckSelfButton", CHECK_SELF_TEXT, "Look for a newer addonkit release on GitHub.", _on_check_self)
+	_self_update_button = _button(bar, "SelfUpdateButton", "", "Replace res://addons/addonkit with the newer release.", _on_self_update)
+	_self_update_button.visible = false
+	_self_update_dialog = ConfirmationDialog.new()
+	_self_update_dialog.name = "SelfUpdateDialog"
+	_self_update_dialog.title = "Update addonkit"
+	_self_update_dialog.confirmed.connect(_on_self_update_confirmed)
+	add_child(_self_update_dialog)
 
 
 func _build_add_dialog() -> void:
@@ -314,6 +346,35 @@ func _on_restart() -> void:
 		_ctl.restart_editor()
 
 
+func _on_check_self() -> void:
+	if _ctl == null or _busy:
+		return
+	var r: Dictionary = await _ctl.check_self_update()
+	if not is_inside_tree() or r.get("error", "") == "busy":
+		return
+	_self_latest = str(r.latest) if r.get("ok", false) and r.get("newer", false) else ""
+	_self_update_button.text = SELF_UPDATE_TEXT % _self_latest
+	_self_update_button.visible = _self_latest != ""
+
+
+func _on_self_update() -> void:
+	if _ctl == null or _busy or _self_latest == "":
+		return
+	_self_update_dialog.dialog_text = SELF_DIALOG_TEXT % [_ctl.self_version(), _self_latest]
+	_self_update_dialog.popup_centered()
+
+
+func _on_self_update_confirmed() -> void:
+	if _ctl == null or _busy or _self_latest == "":
+		return
+	var r: Dictionary = await _ctl.apply_self_update(_self_latest)
+	if not r.get("ok", false) or not is_inside_tree():
+		return
+	_self_latest = ""
+	_self_update_button.visible = false
+	_show_version(_ctl.self_version())
+
+
 func _on_nothing_selected() -> void:
 	_table.deselect_all()
 	_update_buttons()
@@ -339,8 +400,13 @@ func _update_buttons() -> void:
 		b.disabled = _busy
 	for b in _row_buttons:
 		b.disabled = _busy or none
-	if _restart_button != null:
-		_restart_button.disabled = _busy
+	for b in [_restart_button, _check_self_button, _self_update_button]:
+		if b != null:
+			b.disabled = _busy
+
+
+func _show_version(v: String) -> void:
+	_version_label.text = "addonkit " + (v if v != "" else "(version unknown)")
 
 
 func _error_color() -> Color:

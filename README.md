@@ -44,6 +44,12 @@ Messages and errors go to the log at the bottom of the dock. While a command run
 
 **Restart bar.** When an update replaces the files of a plugin that is enabled, the running plugin still has the old code loaded. The dock then shows "Restart the editor to load the new version of: ..." with a **Restart editor** button, which saves and restarts the editor. addonkit never restarts the editor on its own.
 
+## Updating addonkit
+
+addonkit is not a dependency in `addonkit.cfg` or `addonkit.lock`; it updates itself separately. The footer of the dock shows the installed version and a **Check for addonkit updates** button. Nothing is fetched until you press it. When a newer release of `slice-soft/ss-godot-addonkit` exists (prereleases are skipped), an **Update addonkit to <version>** button appears; after a confirmation it downloads that release and swaps `res://addons/addonkit` for the new copy, never touching `addonkit.cfg`, `addonkit.lock` or `project.godot`. If the download or the archive is broken, the installed folder stays as it was. Then restart the editor (the restart bar offers it) to load the new code.
+
+You can also update by hand: replace the `addons/addonkit` folder with the one from a newer release (or, later, from the Asset Store) and restart the editor.
+
 ## CLI
 
 ```

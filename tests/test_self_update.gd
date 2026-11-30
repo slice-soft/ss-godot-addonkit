@@ -1,0 +1,229 @@
+extends "res://tests/suite.gd"
+## addonkit's self-update (dock/self_update.gd) and the controller methods that
+## run it, over a fake GitHub world in tmp roots (never the repo's own
+## addons/addonkit).
+
+const SelfUpdate = preload("res://addons/addonkit/dock/self_update.gd")
+const DockController = preload("res://addons/addonkit/dock/dock_controller.gd")
+const SelfWorld = preload("res://tests/self_world.gd")
+const FakeBridge = preload("res://tests/fake_bridge.gd")
+
+
+func _listing(dir: String) -> Array:
+	var out: Array = []
+	var da := DirAccess.open(ProjectSettings.globalize_path(dir))
+	if da == null:
+		return out
+	da.include_hidden = true
+	for d in da.get_directories():
+		out.append(d + "/")
+	for f in da.get_files():
+		out.append(f)
+	out.sort()
+	return out
+
+
+func test_constants() -> void:
+	check_eq(SelfUpdate.SOURCE, "github:slice-soft/ss-godot-addonkit", "source")
+
+
+func test_installed_version() -> void:
+	var w := SelfWorld.world(self, "ver")
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "reads plugin.cfg version")
+	check_eq(SelfUpdate.installed_version(w.root + "/nowhere"), "", "missing -> empty")
+	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", "not [ a cfg")
+	check_eq(SelfUpdate.installed_version(w.addons), "", "unreadable -> empty")
+
+
+func test_check_newer() -> void:
+	var w := SelfWorld.world(self, "newer")
+	var r: Dictionary = await w.su.check()
+	check_eq(r.ok, true, "ok " + str(r.error))
+	check_eq(r.current, "0.1.0", "current")
+	check_eq(r.latest, "0.2.0", "latest skips the prerelease")
+	check_eq(r.newer, true, "newer")
+	check_eq(w.f.byte_calls, [] as Array[String], "check downloads nothing")
+
+
+func test_check_up_to_date() -> void:
+	var w := SelfWorld.world(self, "same")
+	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("0.2.0"))
+	var r: Dictionary = await w.su.check()
+	check_eq(r.ok, true, "ok")
+	check_eq(r.current, "0.2.0", "current")
+	check_eq(r.latest, "0.2.0", "latest")
+	check_eq(r.newer, false, "not newer")
+	# A newer local build (e.g. a dev copy) is never "downgraded".
+	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("0.9.0"))
+	r = await SelfWorld.make(w, w.f).check()
+	check_eq(r.newer, false, "older release is not newer")
+	# Unknown current version: never claims newer.
+	SelfWorld._write(w.addons + "/addonkit/plugin.cfg", "[plugin]\nname=\"addonkit\"\n")
+	r = await SelfWorld.make(w, w.f).check()
+	check_eq([r.ok, r.current, r.latest, r.newer], [true, "", "0.2.0", false], "unknown current")
+
+
+func test_check_network_error() -> void:
+	var w := SelfWorld.world(self, "net")
+	w.f.routes[SelfWorld.TAGS_URL] = {"status": 403}
+	var r: Dictionary = await w.su.check()
+	check_eq(r.ok, false, "not ok")
+	check(str(r.error).contains("addonkit"), "error names addonkit: " + str(r.error))
+	check(str(r.error).contains("addonkit/github_token"), "rate limit hint names the editor setting: " + str(r.error))
+	check_eq(r.newer, false, "not newer")
+	check_eq(r.current, "0.1.0", "current still reported")
+
+
+func test_check_no_releases() -> void:
+	var w := SelfWorld.world(self, "none")
+	w.f.routes[SelfWorld.TAGS_URL] = {"status": 200, "data": [{"name": "addonkit-v1.0.0-rc.1"}]}
+	var r: Dictionary = await w.su.check()
+	check_eq([r.ok, r.latest, r.newer], [true, "", false], "no stable release")
+
+
+func test_apply_swaps_folder() -> void:
+	var w := SelfWorld.world(self, "apply")
+	var before := _listing(w.root)
+	var r: Dictionary = await w.su.apply("0.2.0")
+	check_eq(r.ok, true, "ok " + str(r.error))
+	check_eq(SelfUpdate.installed_version(w.addons), "0.2.0", "plugin.cfg version changed")
+	check_eq(SelfWorld.text(w.addons + "/addonkit/version.txt"), "0.2.0", "files replaced")
+	check(not FileAccess.file_exists(w.addons + "/addonkit/old_only.txt"), "old files gone (swap, not merge)")
+	check_eq(SelfWorld.text(w.root + "/addonkit.cfg"), SelfWorld.CFG_TEXT, "addonkit.cfg byte-identical")
+	check_eq(SelfWorld.text(w.root + "/addonkit.lock"), SelfWorld.LOCK_TEXT, "addonkit.lock byte-identical")
+	check_eq(SelfWorld.text(w.root + "/project.godot"), "config_version=5\n", "project.godot untouched")
+	check_eq(_listing(w.root), before, "nothing new next to addons/")
+	check_eq(_listing(w.addons), ["addonkit/"], "only addons/addonkit")
+	check_eq(_listing(w.staging), [], "staging cleaned up")
+	check_eq(w.f.byte_calls, [SelfWorld.CODELOAD + "addonkit-v0.2.0"] as Array[String], "downloaded the tag's archive")
+
+
+func test_apply_unknown_version() -> void:
+	var w := SelfWorld.world(self, "unknown")
+	var r: Dictionary = await w.su.apply("9.9.9")
+	check_eq(r.ok, false, "not ok")
+	check(str(r.error).contains("9.9.9"), "error names the version: " + str(r.error))
+	check_eq(w.f.byte_calls, [] as Array[String], "nothing downloaded")
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "untouched")
+
+
+func test_apply_bad_zip_keeps_old() -> void:
+	var w := SelfWorld.world(self, "bad")
+	w.f.routes[SelfWorld.CODELOAD + "addonkit-v0.2.0"] = {"status": 200, "bytes": SelfWorld.bad_zip(w.src)}
+	var r: Dictionary = await w.su.apply("0.2.0")
+	check_eq(r.ok, false, "not ok")
+	check(str(r.error).contains("unchanged"), "error says the install is unchanged: " + str(r.error))
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "old plugin.cfg intact")
+	check_eq(SelfWorld.text(w.addons + "/addonkit/old_only.txt"), "only in 0.1.0", "old files intact")
+	check_eq(SelfWorld.text(w.root + "/addonkit.cfg"), SelfWorld.CFG_TEXT, "addonkit.cfg byte-identical")
+	check_eq(SelfWorld.text(w.root + "/addonkit.lock"), SelfWorld.LOCK_TEXT, "addonkit.lock byte-identical")
+	# A failed download also leaves it alone.
+	w.f.routes[SelfWorld.CODELOAD + "addonkit-v0.2.0"] = {"status": 500}
+	r = await SelfWorld.make(w, w.f).apply("0.2.0")
+	check_eq(r.ok, false, "download failure not ok")
+	check_eq(SelfUpdate.installed_version(w.addons), "0.1.0", "still intact")
+
+
+# --- controller -------------------------------------------------------------------
+
+## {w, bridge, ctl, tokens, logs, busy, restart}
+func _ctl(id: String) -> Dictionary:
+	var w := SelfWorld.world(self, id)
+	var tokens := []
+	var t := {"w": w, "bridge": FakeBridge.new(), "tokens": tokens, "logs": [], "busy": [], "restart": []}
+	t.bridge.token = "tok"
+	var make_kit := func(_token: String):
+		check(false, "the self-update never builds a kit")
+		return null
+	var make_self := func(token: String):
+		tokens.append(token)
+		return SelfWorld.make(w, w.f)
+	var ctl = DockController.new(t.bridge, make_kit, make_self)
+	t["ctl"] = ctl
+	var logs: Array = t.logs
+	var busy: Array = t.busy
+	var restart: Array = t.restart
+	ctl.log_line.connect(func(text: String, is_error: bool) -> void: logs.append([text, is_error]))
+	ctl.busy_changed.connect(func(b: bool) -> void: busy.append(b))
+	ctl.restart_suggested.connect(func(names: PackedStringArray) -> void: restart.append(names))
+	return t
+
+
+func test_controller_self_version() -> void:
+	var t := _ctl("c_ver")
+	check_eq(t.ctl.self_version(), "0.1.0", "installed version, offline")
+	check_eq(t.w.f.calls, [] as Array[String], "no network")
+	var bare = DockController.new(FakeBridge.new(), func(_t: String): return null)
+	check_eq(bare.self_version(), "", "no self-updater -> empty")
+
+
+func test_controller_check() -> void:
+	var t := _ctl("c_check")
+	var r: Dictionary = await t.ctl.check_self_update()
+	check_eq([r.ok, r.current, r.latest, r.newer], [true, "0.1.0", "0.2.0", true], "result passed through")
+	check_eq(t.tokens, ["tok"], "token from the bridge")
+	check_eq(t.busy, [true, false], "busy on then off")
+	check_eq(t.logs, [["addonkit 0.2.0 is available (installed: 0.1.0).", false]], "logged")
+	SelfWorld._write(t.w.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("0.2.0"))
+	t.logs.clear()
+	r = await t.ctl.check_self_update()
+	check_eq(t.logs, [["addonkit 0.2.0 is up to date.", false]], "up to date logged")
+	t.w.f.routes[SelfWorld.TAGS_URL] = {"status": 403}
+	t.logs.clear()
+	r = await t.ctl.check_self_update()
+	check_eq(r.ok, false, "error result")
+	check_eq(t.logs.size(), 1, "one line")
+	check_eq(t.logs[0][1], true, "logged as error")
+	check_eq(t.restart, [], "never suggests a restart")
+
+
+func test_controller_apply() -> void:
+	var t := _ctl("c_apply")
+	var r: Dictionary = await t.ctl.apply_self_update("0.2.0")
+	check_eq(r.ok, true, "ok " + str(r.get("error", "")))
+	check_eq(SelfUpdate.installed_version(t.w.addons), "0.2.0", "updated")
+	check_eq(t.restart, [PackedStringArray(["addonkit"])], "restart suggested for addonkit")
+	check_eq(t.bridge.restarts, 0, "never restarts on its own")
+	check_eq(t.busy, [true, false], "busy on then off")
+	check_eq(t.logs, [["addonkit updated to 0.2.0. Restart the editor to load it.", false]], "logged")
+
+
+func test_controller_apply_failure() -> void:
+	var t := _ctl("c_fail")
+	t.w.f.routes[SelfWorld.CODELOAD + "addonkit-v0.2.0"] = {"status": 200, "bytes": SelfWorld.bad_zip(t.w.src)}
+	var r: Dictionary = await t.ctl.apply_self_update("0.2.0")
+	check_eq(r.ok, false, "not ok")
+	check_eq(t.restart, [], "no restart suggested")
+	check_eq(t.logs.size(), 1, "one line")
+	check_eq(t.logs[0][1], true, "logged as error")
+	check_eq(SelfUpdate.installed_version(t.w.addons), "0.1.0", "intact")
+
+
+func test_controller_self_update_busy_guard() -> void:
+	var t := _ctl("c_busy")
+	t.w.f.delay = true
+	t.ctl.check_self_update()
+	check_eq(t.ctl.busy, true, "busy while checking")
+	var r: Dictionary = await t.ctl.apply_self_update("0.2.0")
+	check_eq([r.ok, r.error], [false, "busy"], "apply refused while busy")
+	r = await t.ctl.check_self_update()
+	check_eq([r.ok, r.error], [false, "busy"], "check refused while busy")
+	r = await t.ctl.run("outdated")
+	check_eq([r.ok, r.error], [false, "busy"], "run refused while busy")
+	while t.ctl.busy:
+		await t.ctl.busy_changed
+	check_eq(t.w.f.byte_calls, [] as Array[String], "nothing downloaded")
+	check_eq(SelfUpdate.installed_version(t.w.addons), "0.1.0", "untouched")
+
+
+func test_controller_without_self_updater() -> void:
+	var bridge := FakeBridge.new()
+	var ctl = DockController.new(bridge, func(_t: String): return null)
+	var logs := []
+	ctl.log_line.connect(func(text: String, is_error: bool) -> void: logs.append([text, is_error]))
+	var r: Dictionary = await ctl.check_self_update()
+	check_eq(r.ok, false, "check refused")
+	r = await ctl.apply_self_update("0.2.0")
+	check_eq(r.ok, false, "apply refused")
+	check_eq(logs.size(), 2, "both logged")
+	check_eq(ctl.busy, false, "not busy")

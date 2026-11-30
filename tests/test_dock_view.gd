@@ -7,12 +7,13 @@ const AddonsDock = preload("res://addons/addonkit/dock/addons_dock.gd")
 const DockController = preload("res://addons/addonkit/dock/dock_controller.gd")
 const KitWorld = preload("res://tests/kit_world.gd")
 const FakeBridge = preload("res://tests/fake_bridge.gd")
+const SelfWorld = preload("res://tests/self_world.gd")
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 
 const SRC := KitWorld.SRC
 const HINT := "No addons yet. Use Add to install one from GitHub."
 const ACTIONS := ["InstallButton", "UpdateAllButton", "OutdatedButton", "AddButton", "RefreshButton",
-	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton"]
+	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton", "CheckSelfButton", "SelfUpdateButton"]
 
 
 ## {w, bridge, ctl}; the dock is not built yet (see _dock).
@@ -251,4 +252,56 @@ func test_messages_go_to_log() -> void:
 	_n(dock, "OutdatedButton").pressed.emit()
 	await _wait(t)
 	check(_n(dock, "Log").get_parsed_text().contains("dialogue 1.0.0 -> 1.1.0"), "outdated line logged")
+	dock.free()
+
+
+func test_self_update_button_flow() -> void:
+	var sw := SelfWorld.world(self, "dv_selfup")
+	var bridge := FakeBridge.new()
+	var ctl = DockController.new(bridge, func(_token: String): return KitWorld.make_kit(KitWorld.world(self, "dv_selfup_kit")),
+		func(_token: String): return SelfWorld.make(sw, sw.f))
+	var t := {"ctl": ctl, "bridge": bridge}
+	var dock: Control = await _dock(t)
+	var bar: HBoxContainer = _n(dock, "SelfUpdateBar")
+	check(bar is HBoxContainer, "SelfUpdateBar is an HBoxContainer")
+	check_eq(_n(dock, "VersionLabel").text, "addonkit 0.1.0", "version label")
+	var check_btn: Button = _n(dock, "CheckSelfButton")
+	check_eq(check_btn.text, "Check for addonkit updates", "check button text")
+	var up: Button = _n(dock, "SelfUpdateButton")
+	check_eq(up.visible, false, "update button hidden at first")
+	check_eq(sw.f.calls, [] as Array[String], "no network call on startup")
+	check_btn.pressed.emit()
+	await _wait(t)
+	check_eq(up.visible, true, "update button shown when a newer release exists")
+	check_eq(up.text, "Update addonkit to 0.2.0", "update button text")
+	check(_n(dock, "Log").get_parsed_text().contains("addonkit 0.2.0 is available"), "check logged")
+	up.pressed.emit()
+	await process_frame
+	var dlg: ConfirmationDialog = _n(dock, "SelfUpdateDialog")
+	check(dlg is ConfirmationDialog, "SelfUpdateDialog is a ConfirmationDialog")
+	check(dlg.dialog_text.contains("0.2.0"), "dialog names the version: " + dlg.dialog_text)
+	check_eq(SelfWorld.SelfUpdate.installed_version(sw.addons), "0.1.0", "nothing applied before confirming")
+	dlg.confirmed.emit()
+	await _wait(t)
+	check_eq(SelfWorld.SelfUpdate.installed_version(sw.addons), "0.2.0", "applied after confirming")
+	check_eq(_n(dock, "RestartBar").visible, true, "restart bar shown")
+	check(_n(dock, "RestartLabel").text.ends_with(": addonkit"), "restart bar names addonkit: " + _n(dock, "RestartLabel").text)
+	check_eq(up.visible, false, "update button hidden again")
+	check_eq(_n(dock, "VersionLabel").text, "addonkit 0.2.0", "version label updated")
+	check_eq(bridge.restarts, 0, "never restarts on its own")
+	dock.free()
+
+
+func test_self_update_up_to_date_hides_button() -> void:
+	var sw := SelfWorld.world(self, "dv_selfsame")
+	SelfWorld._write(sw.addons + "/addonkit/plugin.cfg", SelfWorld.plugin_cfg("0.2.0"))
+	var bridge := FakeBridge.new()
+	var ctl = DockController.new(bridge, func(_token: String): return KitWorld.make_kit(KitWorld.world(self, "dv_selfsame_kit")),
+		func(_token: String): return SelfWorld.make(sw, sw.f))
+	var t := {"ctl": ctl, "bridge": bridge}
+	var dock: Control = await _dock(t)
+	_n(dock, "CheckSelfButton").pressed.emit()
+	await _wait(t)
+	check_eq(_n(dock, "SelfUpdateButton").visible, false, "no button when up to date")
+	check(_n(dock, "Log").get_parsed_text().contains("up to date"), "up to date logged")
 	dock.free()

@@ -7,6 +7,7 @@ const DockController = preload("res://addons/addonkit/dock/dock_controller.gd")
 const EditorBridge = preload("res://addons/addonkit/dock/editor_bridge.gd")
 const Addonkit = preload("res://addons/addonkit/core/addonkit.gd")
 const HttpFetcher = preload("res://addons/addonkit/core/http_fetcher.gd")
+const SelfUpdate = preload("res://addons/addonkit/dock/self_update.gd")
 
 var _dock: Control
 
@@ -17,7 +18,9 @@ func _enter_tree() -> void:
 	_dock = dock
 	var make_kit := func(token: String):
 		return Addonkit.new(HttpFetcher.new(dock, token), "res://")
-	dock.setup(DockController.new(EditorBridge.new(), make_kit))
+	var make_self_updater := func(token: String):
+		return SelfUpdate.new(HttpFetcher.new(dock, token))
+	dock.setup(DockController.new(EditorBridge.new(), make_kit, make_self_updater))
 	add_control_to_dock(DOCK_SLOT_RIGHT_UL, dock)
 	print("addonkit: dock ready")
 

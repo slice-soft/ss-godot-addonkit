@@ -16,7 +16,8 @@ signal rows_changed(rows: Array)
 signal restart_suggested(names: PackedStringArray)
 
 const SELF_NAME := "addonkit"
-const SELF_ERROR := "addonkit cannot manage itself from the dock; update it from the Asset Store or with the CLI."
+const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check for addonkit updates\" in the dock footer."
+const NO_SELF_UPDATER := "addonkit self-update is not available here."
 const DISABLED_WARNING := "Some plugins may have been disabled; check Project Settings > Plugins."
 const LISTED_ERROR := "addonkit is listed in addonkit.cfg or addonkit.lock; remove that entry by hand. addonkit updates itself from the dock footer, not through the lock."
 const CHANGING := ["install", "add", "update", "remove"]
@@ -27,14 +28,18 @@ var busy := false
 
 var _bridge
 var _make_kit: Callable
+var _make_self_updater: Callable
 ## Set by the before_remove hook when it disabled a plugin during this run.
 var _disabled_any := false
 
 
-## make_kit.call(token: String) returns a facade (core/addonkit.gd) instance.
-func _init(bridge, make_kit: Callable) -> void:
+## make_kit.call(token: String) returns a facade (core/addonkit.gd) instance;
+## make_self_updater.call(token: String), when given, a dock/self_update.gd
+## instance for addonkit's own update.
+func _init(bridge, make_kit: Callable, make_self_updater: Callable = Callable()) -> void:
 	_bridge = bridge
 	_make_kit = make_kit
+	_make_self_updater = make_self_updater
 
 
 ## The editor setting when set, else the environment variable; both trimmed.
@@ -122,10 +127,76 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 	return r
 
 
+## The installed addonkit version, offline; "" when unknown.
+func self_version() -> String:
+	if not _make_self_updater.is_valid():
+		return ""
+	return _make_self_updater.call("").current()
+
+
+## Looks for a newer addonkit release. Returns the updater's check() result
+## ({ok, error, current, latest, newer}); never installs anything.
+func check_self_update() -> Dictionary:
+	if busy:
+		return _self_result("busy")
+	if not _make_self_updater.is_valid():
+		return _self_refuse(NO_SELF_UPDATER)
+	var su = _new_self_updater()
+	_set_busy(true)
+	var r: Dictionary = await su.check()
+	if not r.get("ok", false):
+		log_line.emit(str(r.get("error", "")), true)
+	elif r.get("newer", false):
+		log_line.emit("addonkit %s is available (installed: %s)." % [r.latest, r.current], false)
+	elif str(r.get("latest", "")) == "":
+		log_line.emit("No addonkit releases found.", false)
+	else:
+		log_line.emit("addonkit %s is up to date." % (r.current if r.current != "" else r.latest), false)
+	_set_busy(false)
+	return r
+
+
+## Replaces res://addons/addonkit with release `version`; addonkit.cfg and
+## addonkit.lock are never read or written. Suggests a restart on success.
+func apply_self_update(version: String) -> Dictionary:
+	if busy:
+		return _self_result("busy")
+	if not _make_self_updater.is_valid():
+		return _self_refuse(NO_SELF_UPDATER)
+	var su = _new_self_updater()
+	_set_busy(true)
+	var r: Dictionary = await su.apply(version)
+	if r.get("ok", false):
+		log_line.emit("addonkit updated to %s. Restart the editor to load it." % version, false)
+		restart_suggested.emit(PackedStringArray([SELF_NAME]))
+	else:
+		log_line.emit(str(r.get("error", "")), true)
+	_set_busy(false)
+	return r
+
+
 ## Asks the editor to restart (the dock's "Restart editor" button). Never
 ## called on the controller's own initiative.
 func restart_editor() -> void:
 	_bridge.restart_editor()
+
+
+func _new_self_updater():
+	return _make_self_updater.call(pick_token(_bridge.get_token(), OS.get_environment("GITHUB_TOKEN")))
+
+
+func _set_busy(on: bool) -> void:
+	busy = on
+	busy_changed.emit(on)
+
+
+func _self_refuse(error: String) -> Dictionary:
+	log_line.emit(error, true)
+	return _self_result(error)
+
+
+static func _self_result(error: String) -> Dictionary:
+	return {"ok": false, "error": error, "current": "", "latest": "", "newer": false}
 
 
 func _new_kit():
