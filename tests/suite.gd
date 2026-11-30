@@ -32,9 +32,11 @@ func tmp_dir(name: String) -> String:
 func _remove_recursive(abs_path: String) -> void:
 	if not DirAccess.dir_exists_absolute(abs_path):
 		return
-	for d in DirAccess.get_directories_at(abs_path):
+	var da := DirAccess.open(abs_path)
+	da.include_hidden = true
+	for d in da.get_directories():
 		_remove_recursive(abs_path.path_join(d))
-	for f in DirAccess.get_files_at(abs_path):
+	for f in da.get_files():
 		DirAccess.remove_absolute(abs_path.path_join(f))
 	DirAccess.remove_absolute(abs_path)
 
