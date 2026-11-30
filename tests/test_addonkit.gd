@@ -443,3 +443,45 @@ func test_update_download_403_keeps_install() -> void:
 	check(not r.error.contains("GITHUB_TOKEN"), "no token hint for a download: " + r.error)
 	check_eq(_installed(w, "dialogue"), "1.0.0", "old folder intact")
 	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
+
+
+func test_plugin_list_in_project_file() -> void:
+	var w := _world("plugfile")
+	var pg: String = w.root + "/project.godot"
+	var original := "; Engine configuration file.\n; keep this comment\nconfig_version=5\n\n[application]\n\nconfig/name=\"t\"\nconfig/features=PackedStringArray(\"4.3\")\n\n[editor_plugins]\n\nenabled=PackedStringArray(\"res://addons/user/plugin.cfg\")\n\n[rendering]\n\nrenderer/rendering_method=\"gl_compatibility\"\n"
+	var f := FileAccess.open(pg, FileAccess.WRITE)
+	f.store_string(original)
+	f.close()
+	w.ak.save_project_settings = true
+	_manifest(w, {"dialogue": "^1.0.0"})
+	_save_enabled()
+	var r: Dictionary = await w.ak.install()
+	_restore_enabled()
+	check(r.ok, "install ok " + str(r.error))
+	var after := _text(pg)
+	var expected := original.replace("enabled=PackedStringArray(\"res://addons/user/plugin.cfg\")",
+		"enabled=PackedStringArray(\"res://addons/user/plugin.cfg\", \"%s/addons/dialogue/plugin.cfg\", \"%s/addons/event-bus/plugin.cfg\")" % [w.root, w.root])
+	check_eq(after, expected, "only editor_plugins/enabled changed (features, comments kept)")
+	_save_enabled()
+	r = await w.ak.install()
+	_restore_enabled()
+	check(r.ok and _has_msg(r, "up to date"), "second install up to date")
+	check_eq(_text(pg), after, "no write when nothing changed")
+	_save_enabled()
+	r = await w.ak.remove("dialogue")
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check_eq(_text(pg), original, "removed addons dropped from the plugin list, user entry kept")
+
+
+func test_removed_plugins_dropped_in_memory() -> void:
+	var w := _world("plugmem")
+	_manifest(w, {"dialogue": "^1.0.0"})
+	_save_enabled()
+	ProjectSettings.set_setting(ENABLED, PackedStringArray(["res://addons/user/plugin.cfg"]))
+	await w.ak.install()
+	var r: Dictionary = await w.ak.remove("dialogue")
+	var now := PackedStringArray(ProjectSettings.get_setting(ENABLED, PackedStringArray()))
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check_eq(now, PackedStringArray(["res://addons/user/plugin.cfg"]), "orphans dropped, user entry kept")

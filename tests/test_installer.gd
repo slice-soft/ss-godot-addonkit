@@ -139,24 +139,112 @@ func test_uninstall() -> void:
 	check_eq(s.inst.uninstall("foo"), OK, "absent is ok")
 
 
-func test_set_plugins_enabled() -> void:
-	var root := tmp_dir("plug_addons")
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(root + "/foo"))
-	var f := FileAccess.open(root + "/foo/plugin.cfg", FileAccess.WRITE)
-	f.store_string("[plugin]\n")
+const PROJECT_HEAD := """; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="t"
+config/features=PackedStringArray("4.3")
+"""
+const PROJECT_TAIL := """
+[rendering]
+
+; keep me
+renderer/rendering_method="gl_compatibility"
+"""
+const USER_CFG := "res://addons/user/plugin.cfg"
+const ENABLED := "editor_plugins/enabled"
+
+
+func _plugins_world(tag: String) -> Dictionary:
+	var dir := tmp_dir(tag)
+	var root := dir + "/addons"
+	for n in ["foo", "bar"]:
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(root + "/" + n))
+		var f := FileAccess.open(root + "/" + n + "/plugin.cfg", FileAccess.WRITE)
+		f.store_string("[plugin]\n")
+		f.close()
+	return {"root": root, "project": dir + "/project.godot"}
+
+
+func _write_text(path: String, text: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text)
 	f.close()
-	var key := "editor_plugins/enabled"
-	var had := ProjectSettings.has_setting(key)
-	var original = ProjectSettings.get_setting(key, PackedStringArray())
-	ProjectSettings.set_setting(key, PackedStringArray(["res://addons/user/plugin.cfg"]))
-	Installer.set_plugins_enabled(PackedStringArray(["foo", "nocfg"]), root, false)
-	Installer.set_plugins_enabled(PackedStringArray(["foo"]), root, false)
-	var now: PackedStringArray = ProjectSettings.get_setting(key)
-	check(now.has("res://addons/user/plugin.cfg"), "keeps existing")
-	check(now.has(root + "/foo/plugin.cfg"), "adds foo")
-	check(not now.has(root + "/nocfg/plugin.cfg"), "skips missing cfg")
+
+
+func _plugins_line(list: Array) -> String:
+	return "enabled=" + var_to_str(PackedStringArray(list))
+
+
+func test_plugin_list_memory_only() -> void:
+	var w := _plugins_world("plug_mem")
+	var had := ProjectSettings.has_setting(ENABLED)
+	var original = ProjectSettings.get_setting(ENABLED) if had else null
+	ProjectSettings.set_setting(ENABLED, PackedStringArray([USER_CFG]))
+	var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo", "nocfg"]), PackedStringArray(), w.root, "")
+	check(r.ok, "ok " + str(r.error))
+	Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(), w.root, "")
+	var now: PackedStringArray = ProjectSettings.get_setting(ENABLED)
+	check(now.has(USER_CFG), "keeps existing")
+	check(now.has(w.root + "/foo/plugin.cfg"), "adds foo")
+	check(not now.has(w.root + "/nocfg/plugin.cfg"), "skips missing cfg")
 	check_eq(now.size(), 2, "no duplicates")
-	ProjectSettings.set_setting(key, original if had else null)
+	Installer.update_plugin_list(PackedStringArray(), PackedStringArray(["foo", "nocfg"]), w.root, "")
+	check_eq(PackedStringArray(ProjectSettings.get_setting(ENABLED)), PackedStringArray([USER_CFG]), "foo dropped, user entry kept")
+	check(not FileAccess.file_exists(w.project), "no project file written")
+	ProjectSettings.set_setting(ENABLED, original)
+
+
+func test_plugin_list_edits_only_enabled_line() -> void:
+	var w := _plugins_world("plug_file")
+	var had := ProjectSettings.has_setting(ENABLED)
+	var original = ProjectSettings.get_setting(ENABLED) if had else null
+	var section := "\n[editor_plugins]\n\n%s\n" % _plugins_line([USER_CFG])
+	_write_text(w.project, PROJECT_HEAD + section + PROJECT_TAIL)
+	var foo: String = w.root + "/foo/plugin.cfg"
+	var bar: String = w.root + "/bar/plugin.cfg"
+	var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo", "bar"]), PackedStringArray(), w.root, w.project)
+	check(r.ok, "ok " + str(r.error))
+	var expected := PROJECT_HEAD + "\n[editor_plugins]\n\n%s\n" % _plugins_line([USER_CFG, foo, bar]) + PROJECT_TAIL
+	check_eq(FileAccess.get_file_as_string(w.project), expected, "only the enabled line changed")
+	# Same list, different spelling: a write would normalize it, so equality proves no write.
+	var odd := PROJECT_HEAD + "\n[editor_plugins]\n\nenabled=PackedStringArray( \"%s\", \"%s\", \"%s\" )\n" % [USER_CFG, foo, bar] + PROJECT_TAIL
+	_write_text(w.project, odd)
+	r = Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(["nocfg"]), w.root, w.project)
+	check(r.ok, "unchanged ok")
+	check_eq(FileAccess.get_file_as_string(w.project), odd, "no write when the list is unchanged")
+	r = Installer.update_plugin_list(PackedStringArray(), PackedStringArray(["foo"]), w.root, w.project)
+	check(r.ok, "disable ok")
+	expected = PROJECT_HEAD + "\n[editor_plugins]\n\n%s\n" % _plugins_line([USER_CFG, bar]) + PROJECT_TAIL
+	check_eq(FileAccess.get_file_as_string(w.project), expected, "foo dropped, others kept")
+	ProjectSettings.set_setting(ENABLED, original)
+
+
+func test_plugin_list_adds_missing_section() -> void:
+	var w := _plugins_world("plug_nosec")
+	var had := ProjectSettings.has_setting(ENABLED)
+	var original = ProjectSettings.get_setting(ENABLED) if had else null
+	_write_text(w.project, PROJECT_HEAD + PROJECT_TAIL)
+	var r: Dictionary = Installer.update_plugin_list(PackedStringArray(["foo"]), PackedStringArray(), w.root, w.project)
+	check(r.ok, "ok " + str(r.error))
+	var text := FileAccess.get_file_as_string(w.project)
+	check(text.begins_with(PROJECT_HEAD + PROJECT_TAIL), "existing text kept byte for byte")
+	var cfg := ConfigFile.new()
+	check_eq(cfg.parse(text), OK, "still parses")
+	check_eq(PackedStringArray(cfg.get_value("editor_plugins", "enabled", PackedStringArray())), PackedStringArray([w.root + "/foo/plugin.cfg"]), "section added")
+	check_eq(cfg.get_value("application", "config/features"), PackedStringArray(["4.3"]), "features kept")
+	r = Installer.update_plugin_list(PackedStringArray(), PackedStringArray(["bar"]), w.root, w.project)
+	check_eq(FileAccess.get_file_as_string(w.project), text, "removing an absent entry writes nothing")
+	ProjectSettings.set_setting(ENABLED, original)
 
 
 func test_zip_slip_extract_failure_cleans_up() -> void:

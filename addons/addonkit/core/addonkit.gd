@@ -9,7 +9,8 @@ extends RefCounted
 ##   3. phase 1: download + verify everything to install; any failure aborts
 ##      before a folder changes
 ##   4. phase 2: swap each addon into place, then write the lock, remove
-##      orphans and enable newly installed plugins
+##      orphans, then enable the plugins installed in this run and drop the
+##      removed ones from editor_plugins/enabled (only that line of project.godot)
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Semver = preload("res://addons/addonkit/core/semver.gd")
@@ -29,6 +30,8 @@ var save_project_settings := true
 var manifest_path: String
 var lock_path: String
 var addons_root: String
+## Its [editor_plugins] enabled line is edited when save_project_settings is on.
+var project_file: String
 var _fetcher
 
 
@@ -49,6 +52,7 @@ func _init(fetcher, project_root: String = "res://") -> void:
 	manifest_path = project_root.path_join("addonkit.cfg")
 	lock_path = project_root.path_join("addonkit.lock")
 	addons_root = project_root.path_join("addons")
+	project_file = project_root.path_join("project.godot")
 
 
 # --- commands ---------------------------------------------------------------
@@ -265,14 +269,18 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		var err := ConfigIO.write_lock(lock_path, new_lock)
 		if err != OK:
 			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
+	var removed := PackedStringArray()
 	for name in _sorted(old):
 		if target.has(name):
 			continue
 		if inst.uninstall(name) != OK:
 			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
+		removed.append(name)
 		msgs.append("removed %s" % name)
-	if not todo.is_empty():
-		Installer.set_plugins_enabled(PackedStringArray(todo), addons_root, save_project_settings)
+	if not todo.is_empty() or not removed.is_empty():
+		var p := Installer.update_plugin_list(PackedStringArray(todo), removed, addons_root, project_file if save_project_settings else "")
+		if not p.ok:
+			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
 	return {"ok": true, "messages": msgs, "error": ""}
 
 
