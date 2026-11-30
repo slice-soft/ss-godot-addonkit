@@ -48,6 +48,8 @@ Messages and errors go to the log at the bottom of the dock. While a command run
 
 addonkit is not a dependency in `addonkit.cfg` or `addonkit.lock`; it updates itself separately. The footer of the dock shows the installed version and a **Check for addonkit updates** button. Nothing is fetched until you press it. When a newer release of `slice-soft/ss-godot-addonkit` exists (prereleases are skipped), an **Update addonkit to <version>** button appears; after a confirmation it downloads that release and swaps `res://addons/addonkit` for the new copy, never touching `addonkit.cfg`, `addonkit.lock` or `project.godot`. If the download or the archive is broken, the installed folder stays as it was. Then restart the editor (the restart bar offers it) to load the new code.
 
+The self-update has no checksum to verify against: addonkit is never in `addonkit.lock`, so there is no recorded sha256 for its archive. It relies on downloading over HTTPS from GitHub, and it only installs the archive's `addons/addonkit` folder when its `plugin.cfg` names `addonkit` at exactly the version you confirmed; anything else is refused and the installed folder is left as it was.
+
 You can also update by hand: replace the `addons/addonkit` folder with the one from a newer release (or, later, from the Asset Store) and restart the editor.
 
 ## CLI
