@@ -356,3 +356,39 @@ func test_never_enables_addon_without_plugin_cfg() -> void:
 	var r: Dictionary = await t.ctl.run("install")
 	check(r.ok, "install ok " + str(r.get("error", "")))
 	check_eq(t.bridge.sets(), [["ghost", false], ["dialogue", true]], "no set_plugin_enabled for event-bus")
+
+
+func test_set_token_strips_and_reaches_bridge() -> void:
+	var t := _setup("dc_settoken")
+	t.ctl.env_token = func() -> String: return ""
+	t.ctl.set_token("  ghp_secret123  ")
+	check_eq(t.bridge.token, "ghp_secret123", "stripped token stored through the bridge")
+	check_eq(t.logs, [["GitHub token saved in Editor Settings.", false]], "saved logged")
+	t.ctl.set_token("   ")
+	check_eq(t.bridge.token, "", "blank clears")
+	check_eq(t.logs[-1], ["GitHub token cleared.", false], "cleared logged")
+	for l in t.logs:
+		check(not str(l[0]).contains("ghp_secret123"), "log never holds the token: " + str(l[0]))
+
+
+func test_has_token() -> void:
+	var t := _setup("dc_hastoken")
+	var env := [""]
+	t.ctl.env_token = func() -> String: return env[0]
+	check_eq(t.ctl.has_token(), false, "no setting, no env")
+	t.bridge.token = "  "
+	check_eq(t.ctl.has_token(), false, "blank setting, no env")
+	t.bridge.token = "tok"
+	check_eq(t.ctl.has_token(), true, "setting set")
+	t.bridge.token = ""
+	env[0] = " e "
+	check_eq(t.ctl.has_token(), true, "env set")
+	env[0] = "  "
+	check_eq(t.ctl.has_token(), false, "blank env")
+
+
+func test_env_token_feeds_kit() -> void:
+	var t := _setup("dc_envtoken")
+	t.ctl.env_token = func() -> String: return " from-env "
+	t.ctl.refresh()
+	check_eq(t.tokens, ["from-env"], "kit gets the injected env token")

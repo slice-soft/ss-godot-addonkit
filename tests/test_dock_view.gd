@@ -13,7 +13,7 @@ const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const SRC := KitWorld.SRC
 const HINT := "No addons yet. Use Add to install one from GitHub."
 const ACTIONS := ["InstallButton", "UpdateAllButton", "OutdatedButton", "AddButton", "RefreshButton",
-	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton", "CheckSelfButton", "SelfUpdateButton"]
+	"UpdateButton", "RemoveButton", "WhyButton", "RestartButton", "CheckSelfButton", "SelfUpdateButton", "TokenButton"]
 
 
 ## {w, bridge, ctl}; the dock is not built yet (see _dock).
@@ -318,4 +318,57 @@ func test_self_update_up_to_date_hides_button() -> void:
 	await _wait(t)
 	check_eq(_n(dock, "SelfUpdateButton").visible, false, "no button when up to date")
 	check(_n(dock, "Log").get_parsed_text().contains("up to date"), "up to date logged")
+	dock.free()
+
+
+func test_token_button_and_dialog() -> void:
+	var t := _world("dv_token")
+	t.ctl.env_token = func() -> String: return ""
+	var dock: Control = await _dock(t)
+	var btn: Button = _n(dock, "TokenButton")
+	check(btn is Button, "TokenButton is a Button")
+	check_eq(btn.get_parent().name, StringName("SelfUpdateBar"), "TokenButton sits in the footer")
+	check_eq(btn.text, "GitHub token: not set", "not set at first")
+	var dlg: ConfirmationDialog = _n(dock, "TokenDialog")
+	check(dlg is ConfirmationDialog, "TokenDialog is a ConfirmationDialog")
+	check_eq(dlg.ok_button_text, "Save", "OK says Save")
+	var link: LinkButton = _n(dock, "TokenLink")
+	check(link is LinkButton, "TokenLink is a LinkButton")
+	check_eq(link.text, "Create a token on GitHub", "link text")
+	check_eq(link.uri, "https://github.com/settings/tokens/new?description=addonkit&scopes=", "link uri")
+	var edit: LineEdit = _n(dock, "TokenEdit")
+	check(edit is LineEdit, "TokenEdit is a LineEdit")
+	check_eq(edit.secret, true, "TokenEdit is secret")
+	check_eq(edit.placeholder_text, "ghp_\u2026 (leave empty to clear)", "placeholder")
+	var found := false
+	for l in dlg.find_children("*", "Label", true, false):
+		if (l as Label).text == "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. It needs no permissions: create a classic token with no scopes selected. It is stored in Editor Settings on this computer, never in the project.":
+			found = true
+			check((l as Label).autowrap_mode != TextServer.AUTOWRAP_OFF, "explanation wraps")
+	check(found, "explanation label")
+	edit.text = "leftover"
+	btn.pressed.emit()
+	await process_frame
+	check_eq(edit.text, "", "opening empties TokenEdit")
+	edit.text = "  ghp_abc  "
+	dlg.confirmed.emit()
+	check_eq(t.bridge.token, "ghp_abc", "confirm saves through the bridge")
+	check_eq(btn.text, "GitHub token: set", "button shows set")
+	check(not _n(dock, "Log").get_parsed_text().contains("ghp_abc"), "token never logged")
+	btn.pressed.emit()
+	await process_frame
+	check_eq(edit.text, "", "reopening empties TokenEdit")
+	dlg.confirmed.emit()
+	check_eq(t.bridge.token, "", "empty confirm clears")
+	check_eq(btn.text, "GitHub token: not set", "button shows not set")
+	dlg.hide()
+	dock.free()
+
+
+func test_token_button_set_at_start() -> void:
+	var t := _world("dv_token_set")
+	t.ctl.env_token = func() -> String: return ""
+	t.bridge.token = "tok"
+	var dock: Control = await _dock(t)
+	check_eq(_n(dock, "TokenButton").text, "GitHub token: set", "set from the start")
 	dock.free()

@@ -45,6 +45,11 @@ func get_token() -> String:
 	return str(es.get_setting(TOKEN_SETTING))
 
 
+## Stores the GitHub token in Editor Settings ("" clears it).
+func set_token(token: String) -> void:
+	EditorInterface.get_editor_settings().set_setting(TOKEN_SETTING, token)
+
+
 ## Rescans res:// and waits for filesystem_changed, at most SCAN_TIMEOUT
 ## seconds. A scan already running is awaited the same way.
 func scan() -> void:

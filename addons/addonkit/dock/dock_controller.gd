@@ -3,8 +3,8 @@ extends RefCounted
 ## facade and does the editor follow-up through an injected bridge.
 ##
 ## Bridge contract (duck-typed; dock/editor_bridge.gd in the editor, a fake in
-## tests): get_token() -> String, scan() (awaitable), is_plugin_enabled(name),
-## set_plugin_enabled(name, on), restart_editor().
+## tests): get_token() -> String, set_token(token), scan() (awaitable),
+## is_plugin_enabled(name), set_plugin_enabled(name, on), restart_editor().
 ##
 ## The kit runs with manage_plugins = false: plugins are enabled and disabled
 ## only through the bridge, from the result's enable list and the before_remove
@@ -27,6 +27,9 @@ const CHANGING := ["install", "add", "update", "remove"]
 const MIN_ARGS := {"install": 0, "add": 4, "update": 0, "remove": 1, "why": 1, "outdated": 0}
 
 var busy := false
+## Returns the GITHUB_TOKEN environment variable; tests replace it so they never
+## depend on the machine's environment.
+var env_token: Callable = func() -> String: return OS.get_environment("GITHUB_TOKEN")
 
 var _bridge
 var _make_kit: Callable
@@ -48,6 +51,24 @@ func _init(bridge, make_kit: Callable, make_self_updater: Callable = Callable())
 static func pick_token(setting: String, env: String) -> String:
 	var s := setting.strip_edges()
 	return s if s != "" else env.strip_edges()
+
+
+## True when a token is available: the editor setting or the environment
+## variable, non-empty after trimming.
+func has_token() -> bool:
+	return _token() != ""
+
+
+## Saves token (trimmed; empty clears it) in Editor Settings through the bridge.
+## The log names what happened, never the value.
+func set_token(token: String) -> void:
+	var t := token.strip_edges()
+	_bridge.set_token(t)
+	log_line.emit("GitHub token saved in Editor Settings." if t != "" else "GitHub token cleared.", false)
+
+
+func _token() -> String:
+	return pick_token(_bridge.get_token(), str(env_token.call()))
 
 
 ## Reloads the table from status(); addonkit itself is never listed. Does
@@ -187,7 +208,7 @@ func restart_editor() -> void:
 
 
 func _new_self_updater():
-	return _make_self_updater.call(pick_token(_bridge.get_token(), OS.get_environment("GITHUB_TOKEN")))
+	return _make_self_updater.call(_token())
 
 
 func _set_busy(on: bool) -> void:
@@ -205,7 +226,7 @@ static func _self_result(error: String) -> Dictionary:
 
 
 func _new_kit():
-	var kit = _make_kit.call(pick_token(_bridge.get_token(), OS.get_environment("GITHUB_TOKEN")))
+	var kit = _make_kit.call(_token())
 	kit.manage_plugins = false
 	kit.before_remove = _disable_enabled
 	return kit
