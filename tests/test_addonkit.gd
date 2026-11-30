@@ -6,73 +6,34 @@ extends "res://tests/suite.gd"
 const Addonkit = preload("res://addons/addonkit/core/addonkit.gd")
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const Installer = preload("res://addons/addonkit/core/installer.gd")
-const FakeFetcher = preload("res://tests/fake_fetcher.gd")
-const ZipBuilder = preload("res://tests/zip_builder.gd")
+const KitWorld = preload("res://tests/kit_world.gd")
 
-const API := "https://api.github.com/repos/acme/kit/"
-const SRC := "github:acme/kit"
-const CODELOAD := "https://codeload.github.com/acme/kit/zip/refs/tags/"
-const ASSET_URL := "https://github.com/acme/kit/releases/download/dialogue-v1.1.0/dialogue-v1.1.0.zip"
-const DIALOGUE_DEPS := "[dependencies]\nevent-bus={\"source\": \"github:acme/kit\", \"version\": \"^0.1.0\"}\n"
-const TAGS := ["dialogue-v1.0.0", "dialogue-v1.1.0", "event-bus-v0.1.0"]
+const API := KitWorld.API
+const SRC := KitWorld.SRC
+const CODELOAD := KitWorld.CODELOAD
+const ASSET_URL := KitWorld.ASSET_URL
+const DIALOGUE_DEPS := KitWorld.DIALOGUE_DEPS
 const ENABLED := "editor_plugins/enabled"
 
 
 func _plugin(name: String, deps: String) -> String:
-	return "[plugin]\nname=\"%s\"\nscript=\"plugin.gd\"\n\n%s" % [name, deps]
+	return KitWorld.plugin(name, deps)
 
 
 func _zip(path: String, files: Dictionary) -> PackedByteArray:
-	ZipBuilder.build(path, files)
-	return FileAccess.get_file_as_bytes(path)
-
-
-## A codeload snapshot of the monorepo at `tag`: both addons, the tagged one at
-## `version`. version.txt tells the tests which version got installed.
-func _snapshot(dir: String, tag: String) -> PackedByteArray:
-	var top := "kit-%s/" % tag
-	var dv := tag.trim_prefix("dialogue-v") if tag.begins_with("dialogue-v") else "1.0.0"
-	var ev := tag.trim_prefix("event-bus-v") if tag.begins_with("event-bus-v") else "0.1.0"
-	return _zip(dir + "/" + tag + ".zip", {
-		top + "README.md": "kit",
-		top + "addons/dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS),
-		top + "addons/dialogue/version.txt": dv,
-		top + "addons/event-bus/plugin.cfg": _plugin("event-bus", ""),
-		top + "addons/event-bus/version.txt": ev,
-	})
+	return KitWorld.zip(path, files)
 
 
 func _world(id: String, extra_tags: Array = []) -> Dictionary:
-	var root := tmp_dir("ak_" + id)
-	var src := tmp_dir("ak_" + id + "_src")
-	var f := FakeFetcher.new()
-	var tags: Array = TAGS + extra_tags
-	var listed := []
-	for t in tags:
-		listed.append({"name": t})
-		f.routes[CODELOAD + t] = {"status": 200, "bytes": _snapshot(src, t)}
-	f.routes[API + "tags?per_page=100&page=1"] = {"status": 200, "data": listed}
-	f.routes[API + "releases/tags/dialogue-v1.1.0"] = {"status": 200, "data": {"assets": [
-		{"name": "dialogue-v1.1.0.zip", "browser_download_url": ASSET_URL}]}}
-	f.routes[ASSET_URL] = {"status": 200, "bytes": _zip(src + "/asset.zip", {
-		"dialogue/plugin.cfg": _plugin("dialogue", DIALOGUE_DEPS),
-		"dialogue/version.txt": "1.1.0",
-	})}
-	var ak = Addonkit.new(f, root)
-	ak.staging_root = tmp_dir("ak_" + id + "_staging")
-	ak.cache_root = tmp_dir("ak_" + id + "_cache")
-	ak.save_project_settings = false
-	return {"f": f, "root": root, "ak": ak}
+	return KitWorld.world(self, id, extra_tags)
 
 
 func _manifest(w: Dictionary, deps: Dictionary) -> void:
-	for n in deps:
-		ConfigIO.write_manifest_entry(w.root + "/addonkit.cfg", n, {"source": SRC, "version": deps[n]})
+	KitWorld.manifest(w, deps)
 
 
 func _installed(w: Dictionary, name: String) -> String:
-	var p: String = w.root + "/addons/" + name + "/version.txt"
-	return FileAccess.get_file_as_string(p) if FileAccess.file_exists(p) else "<none>"
+	return KitWorld.installed(w, name)
 
 
 func _lock(w: Dictionary) -> Dictionary:
@@ -80,7 +41,7 @@ func _lock(w: Dictionary) -> Dictionary:
 
 
 func _text(path: String) -> String:
-	return FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else "<absent>"
+	return KitWorld.text(path)
 
 
 func _count(f, url: String) -> int:
