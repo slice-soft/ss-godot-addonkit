@@ -16,13 +16,10 @@ Official sources used:
 - Help and beta limits: https://store.godotengine.org/help/
 - Classic flow: https://docs.godotengine.org/en/stable/community/asset_library/submitting_to_assetlib.html
 
-## Blocking issues before the first upload
+## Store zip (handled by the release workflow)
 
-1. **No LICENSE file in the repo.** The guidelines require a license file with the license text and a copyright statement (year(s) and holder), shipped inside the downloaded asset, and the license chosen on the listing must match it. Decide the license, add `LICENSE` (or `LICENSE.md`), and include it in the zip. Recommended: also copy it inside `addons/addonkit/`, as the docs suggest for plugins.
-2. **Zip layout.** The guidelines say plugin assets "must use the `addons/asset_name/` layout". Our release zip has `addonkit/` at the root plus `README.md`, so it does not match literally. Options:
-   - Repack the release zip for the store only: `addons/addonkit/...` with LICENSE and README inside `addons/addonkit/`. Do **not** change `release-godot-addons.yml` in ss-pipeline for this: every Godot repo calls it through `@v0`. Self-update accepts both layouts (`addonkit/` and `addons/addonkit/`), so the store zip does not affect it.
-   - Or ask in the tracker whether a root `addonkit/` folder is acceptable. **[UNVERIFIED]** How the editor integration extracts the zip (into `res://` or `res://addons/`) is not documented. The `addons/<name>/` layout is the safe choice.
-3. **Clean zip.** Remove `.gitignore`, `.gitattributes`, `.github`, `.DS_Store`, `__MACOSX`, `Thumbs.db`. Tests and `docs/` are not needed in the zip.
+- **License:** MIT (`LICENSE` at the repo root, copyright Slice Soft). MIT lets anyone use, change and sell the code as long as the copyright notice and license text stay in every copy, which is the attribution requirement. Pick **MIT** on the listing.
+- **Layout:** the guidelines say plugin assets "must use the `addons/asset_name/` layout", while the GitHub release zip has `addonkit/` at its root (that is what ss-pipeline's shared `release-godot-addons.yml` produces for every Godot repo, so it is not changed). On every **stable** release, `release.yml` calls ss-pipeline's `publish-godot-asset-store.yml`, which attaches a second asset, `addonkit-v<version>-asset-store.zip`, laid out as `addons/addonkit/...` with `LICENSE` and `README.md` inside and without `.DS_Store`, `__MACOSX`, `.gitignore`, `.gitattributes`. Upload that one. Self-update accepts both layouts.
 
 ## Step by step (first publication)
 
@@ -36,7 +33,7 @@ Official sources used:
    - Summary and detailed description: adapt from `README.md`. Full English sentences, proper capitalization. It must not be just a link to the repo.
    - Tags: must not equal the asset name, and avoid adding both singular and plural of an existing tag. Suggested: `tool`, `editor`, `plugin`, `dependency manager` (check which tags already exist).
    - Asset type: **Addon** (not Full Project).
-   - License: must match the repo's LICENSE (see blocking issue 1).
+   - License: **MIT**, matching the repo's LICENSE.
    - Source code link: https://github.com/slice-soft/ss-godot-addonkit
    - AI usage disclosure: mandatory if AI was used. Check the Godot AI policy decision recorded for this project and disclose accordingly.
 4. **Media** tab:
@@ -57,11 +54,11 @@ Official sources used:
 
 Only stable releases (not release candidates) go to the store.
 
-1. Wait for the release workflow to attach `addonkit-v<version>.zip` to the GitHub Release `addonkit-v<version>`.
-2. Download that zip, verify the layout and that it opens in Godot 4.3.
-3. Store, asset management page, **Versions** tab: upload the zip, set version name, paste the changelog, set the minimum Godot version.
+1. Merging the stable release-please PR on `main` creates the release `addonkit-v<version>`. The release workflow attaches `addonkit-v<version>-asset-store.zip` and opens an issue "Publish addonkit <version> on the Godot Asset Store" with this checklist and the changelog.
+2. Download the `-asset-store.zip` asset; optionally check it opens in a clean Godot 4.3 project.
+3. Store, asset management page, **Versions** tab: upload the zip, set the version name, paste the changelog from the issue, set the minimum Godot version (4.3). Close the issue.
 4. **[UNVERIFIED]** The docs do not say whether a new version is reviewed again or published immediately. Check on the first update and record the answer here.
-5. There is no documented API or token for uploading from CI. **[UNVERIFIED]** Ask in https://github.com/godotengine/godot-asset-store-tracker whether an upload API is planned. Until then the upload is a manual step; consider adding it to the release checklist.
+5. The store has no upload API today (its public API v1 is read-only). When one exists, only ss-pipeline's `publish-godot-asset-store.yml` changes (an upload mode instead of the manual issue); this repo's `release.yml` stays the same.
 
 ## Classic Asset Library (fallback only)
 
@@ -69,10 +66,7 @@ Deprecated, going read-only, and the new store is where Godot 4.7 will integrate
 
 ## Open questions for the author
 
-1. Which license, and which copyright holder and year? (Blocks the upload.)
-2. Zip layout: switch the release zip to `addons/addonkit/` plus LICENSE and README inside, or keep `addonkit/` and ask the store maintainers? Does self-update stay compatible?
-3. Publisher identity: `Slice Soft` organization or a personal account?
-4. Allow user reviews and ratings on the listing?
-5. AI usage disclosure wording.
-6. Should the thumbnail be the dock screenshot or a logo? Need a 16:9 image and 2 to 4 screenshots.
-7. Is a manual upload per release acceptable, or should we ask for an upload API?
+1. Publisher identity: `Slice Soft` organization or a personal account?
+2. Allow user reviews and ratings on the listing?
+3. AI usage disclosure wording.
+4. Should the thumbnail be the dock screenshot or a logo? Need a 16:9 image and 2 to 4 screenshots.

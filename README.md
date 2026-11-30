@@ -106,3 +106,7 @@ GODOT=/path/to/godot bash tests/run_all.sh
 ## Releases
 
 Release candidates are cut from the `release` branch (`addonkit-v<version>-rc.N`) and stable releases from `main` (`addonkit-v<version>`). Each release publishes `addonkit-v<version>.zip` on GitHub Releases: an `addonkit/` folder plus this README. Pull requests into `main` and `release` run the test suite on Godot 4.3 and 4.7.2.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Keep the copyright notice and license text in copies of addonkit.
