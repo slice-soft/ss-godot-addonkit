@@ -11,6 +11,10 @@ const REMOVE_TEXT := "Remove %s? Its folder res://addons/%s and any dependencies
 const RESTART_TEXT := "Restart the editor to load the new version of: %s"
 const CHECK_SELF_TEXT := "Check for addonkit updates"
 const SELF_UPDATE_TEXT := "Update addonkit to %s"
+const TOKEN_SET_TEXT := "GitHub token: set"
+const TOKEN_UNSET_TEXT := "GitHub token: not set"
+const TOKEN_HELP := "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. It needs no permissions: create a classic token with no scopes selected. It is stored in Editor Settings on this computer, never in the project."
+const TOKEN_URL := "https://github.com/settings/tokens/new?description=addonkit&scopes="
 const SELF_DIALOG_TEXT := "Update addonkit from %s to %s? Its folder res://addons/addonkit is replaced (addonkit.cfg and addonkit.lock are not touched); restart the editor afterwards."
 
 var _ctl
@@ -43,6 +47,9 @@ var _version_label: Label
 var _check_self_button: Button
 var _self_update_button: Button
 var _self_update_dialog: ConfirmationDialog
+var _token_button: Button
+var _token_dialog: ConfirmationDialog
+var _token_edit: LineEdit
 
 
 func _init() -> void:
@@ -59,6 +66,7 @@ func setup(controller) -> void:
 	_ctl.restart_suggested.connect(_on_restart_suggested)
 	_busy = _ctl.busy
 	_show_version(_ctl.self_version())
+	_show_token()
 	_update_buttons()
 	_refresh()
 
@@ -187,6 +195,36 @@ func _build_self_update_bar() -> void:
 	_self_update_dialog.title = "Update addonkit"
 	_self_update_dialog.confirmed.connect(_on_self_update_confirmed)
 	add_child(_self_update_dialog)
+	_build_token(bar)
+
+
+## The footer's token button and its dialog (explanation, link to create a
+## token, secret field). The value only goes to the controller, never the log.
+func _build_token(bar: HBoxContainer) -> void:
+	_token_button = _button(bar, "TokenButton", TOKEN_UNSET_TEXT, "Set the GitHub token addonkit uses for GitHub API calls.", _on_token)
+	_token_dialog = ConfirmationDialog.new()
+	_token_dialog.name = "TokenDialog"
+	_token_dialog.title = "GitHub token"
+	_token_dialog.ok_button_text = "Save"
+	_token_dialog.confirmed.connect(_on_token_confirmed)
+	var box := VBoxContainer.new()
+	_token_dialog.add_child(box)
+	var help := Label.new()
+	help.text = TOKEN_HELP
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	help.custom_minimum_size = Vector2(360, 0)
+	box.add_child(help)
+	var link := LinkButton.new()
+	link.name = "TokenLink"
+	link.text = "Create a token on GitHub"
+	link.uri = TOKEN_URL
+	box.add_child(link)
+	_token_edit = LineEdit.new()
+	_token_edit.name = "TokenEdit"
+	_token_edit.secret = true
+	_token_edit.placeholder_text = "ghp_\u2026 (leave empty to clear)"
+	box.add_child(_token_edit)
+	add_child(_token_dialog)
 
 
 func _build_add_dialog() -> void:
@@ -388,6 +426,22 @@ func _on_self_update_confirmed() -> void:
 	_show_version(_ctl.self_version())
 
 
+func _on_token() -> void:
+	if _ctl == null or _busy:
+		return
+	_token_edit.text = ""
+	_token_dialog.popup_centered()
+	_token_edit.grab_focus()
+
+
+func _on_token_confirmed() -> void:
+	if _ctl == null:
+		return
+	_ctl.set_token(_token_edit.text)
+	_token_edit.text = ""
+	_show_token()
+
+
 func _on_nothing_selected() -> void:
 	_table.deselect_all()
 	_update_buttons()
@@ -413,9 +467,13 @@ func _update_buttons() -> void:
 		b.disabled = _busy
 	for b in _row_buttons:
 		b.disabled = _busy or none
-	for b in [_restart_button, _check_self_button, _self_update_button]:
+	for b in [_restart_button, _check_self_button, _self_update_button, _token_button]:
 		if b != null:
 			b.disabled = _busy
+
+
+func _show_token() -> void:
+	_token_button.text = TOKEN_SET_TEXT if _ctl != null and _ctl.has_token() else TOKEN_UNSET_TEXT
 
 
 func _show_version(v: String) -> void:

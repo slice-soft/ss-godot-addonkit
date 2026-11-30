@@ -18,6 +18,11 @@ func get_token() -> String:
 	return token
 
 
+func set_token(value: String) -> void:
+	calls.append(["set_token", ["<redacted>"]])
+	token = value
+
+
 func scan() -> void:
 	calls.append(["scan", []])
 	scans += 1
