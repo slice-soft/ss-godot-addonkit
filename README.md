@@ -6,7 +6,7 @@ Status: early (v0). Interfaces may change. Requires Godot 4.3 or newer.
 
 ## Install
 
-Asset Library / Asset Store listing will come later. For now, copy `addons/addonkit` into your project's `addons/` folder.
+Get it from the Godot Asset Store: https://store.godotengine.org/asset/slice-soft/addonkit/ (or from Godot 4.7's built-in store). You can also download `addonkit-v<version>.zip` from [GitHub Releases](https://github.com/slice-soft/ss-godot-addonkit/releases) and copy its `addonkit` folder into your project's `addons/` folder. Then enable it under Project Settings > Plugins.
 
 ## Manifest
 
