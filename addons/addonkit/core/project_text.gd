@@ -105,6 +105,12 @@ static func splice_autoloads(text: String, want: Array, owned_before: PackedStri
 				removed.append(i)
 			elif lines[i].strip_edges() != "" and not lines[i].strip_edges().begins_with(";"):
 				last = i
+		# Only owned lines in the section: they go back where the first one was
+		# (after the blank and comment lines below the header), so re-splicing
+		# the same entries changes nothing.
+		if last == header and not removed.is_empty():
+			for i in range(header + 1, removed[0]):
+				last = i
 		var kept := PackedStringArray()
 		var at := 0
 		for i in lines.size():

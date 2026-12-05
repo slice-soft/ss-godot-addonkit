@@ -99,12 +99,25 @@ static func _copy_tree(from: String, to: String) -> int:
 	return OK
 
 
-## Rename, falling back to copy + delete when roots sit on different filesystems.
+## Rename, falling back to copy + delete when roots sit on different
+## filesystems. Works for a folder or a single file.
 static func _move(from: String, to: String) -> int:
 	var a := _abs(from)
 	var b := _abs(to)
 	if DirAccess.rename_absolute(a, b) == OK:
 		return OK
+	if FileAccess.file_exists(a):
+		var data := FileAccess.get_file_as_bytes(a)
+		var out := FileAccess.open(b, FileAccess.WRITE)
+		if out == null:
+			return FileAccess.get_open_error()
+		out.store_buffer(data)
+		var fe := out.get_error()
+		out.close()
+		if fe != OK:
+			DirAccess.remove_absolute(b)
+			return fe
+		return DirAccess.remove_absolute(a)
 	var e := _copy_tree(a, b)
 	if e != OK:
 		remove_tree(b)
@@ -113,11 +126,87 @@ static func _move(from: String, to: String) -> int:
 	return OK
 
 
+## True when an absolute path is a file or a folder.
+static func exists_any(abs_path: String) -> bool:
+	return FileAccess.file_exists(abs_path) or DirAccess.dir_exists_absolute(abs_path)
+
+
+## Removes a file or a folder tree (absolute path). OK if absent.
+static func remove_any(abs_path: String) -> int:
+	if FileAccess.file_exists(abs_path):
+		return DirAccess.remove_absolute(abs_path)
+	return remove_tree(abs_path)
+
+
+## Moves whatever is at `live_abs` (file or folder) aside to `old_abs`, then
+## moves `new_abs` into place ("" = only move aside). Parent folders are
+## created. If the second move fails, the previous content goes back to
+## `live_abs`. Callers know whether something was moved aside by checking
+## exists_any(live_abs) before. Returns OK or the error.
+static func swap_in(new_abs: String, live_abs: String, old_abs: String) -> int:
+	var had_old := exists_any(live_abs)
+	if had_old:
+		if remove_any(old_abs) != OK:
+			return ERR_CANT_CREATE
+		var e := DirAccess.make_dir_recursive_absolute(old_abs.get_base_dir())
+		if e != OK:
+			return e
+		e = _move(live_abs, old_abs)
+		if e != OK:
+			return e
+	if new_abs == "":
+		return OK
+	var err := DirAccess.make_dir_recursive_absolute(live_abs.get_base_dir())
+	if err == OK:
+		err = _move(new_abs, live_abs)
+	if err != OK:
+		remove_any(live_abs)
+		if had_old:
+			_move(old_abs, live_abs)
+		return err
+	return OK
+
+
+## Undoes swap_in: removes what is at `live_abs`, then moves `old_abs` back
+## ("" = nothing was there before). Returns OK or the error.
+static func restore(live_abs: String, old_abs: String) -> int:
+	var e := remove_any(live_abs)
+	if e != OK:
+		return e
+	if old_abs == "":
+		return OK
+	if not exists_any(old_abs):
+		return ERR_FILE_NOT_FOUND
+	e = DirAccess.make_dir_recursive_absolute(live_abs.get_base_dir())
+	if e != OK:
+		return e
+	return _move(old_abs, live_abs)
+
+
+## Removes the leftovers of an interrupted run directly in the staging folder:
+## *.new, *.old (and *.paths.new / *.paths.old) folders or files, *.zip and
+## *.probe.zip files. Anything else is left. Best effort.
+static func clean_staging(staging_root: String) -> void:
+	var p := _abs(staging_root)
+	var da := _open_dir(p)
+	if da == null:
+		return
+	for d in da.get_directories():
+		if d.ends_with(".new") or d.ends_with(".old"):
+			remove_tree(p.path_join(d))
+	for f in da.get_files():
+		if f.ends_with(".new") or f.ends_with(".old") or f.ends_with(".zip"):
+			DirAccess.remove_absolute(p.path_join(f))
+
+
 ## verify, when valid, is called as verify.call(loc) with the located addon
 ## ({prefix, plugin_cfg_text}) before anything is extracted; a non-empty
 ## returned String refuses the archive. A refused archive (no matching addon
 ## folder, or verify said no) fails with "rejected": true and nothing changed.
-func install_one(name: String, url: String, expected_sha: String, path_hint: String, adopt: bool, lock: Dictionary, verify: Callable = Callable()) -> Dictionary:
+## keep_old: the previous folder is left at <staging>/<name>.old instead of
+## being deleted, and the result's `old_dir` names it ("" when there was no
+## previous folder), so the caller can restore() it.
+func install_one(name: String, url: String, expected_sha: String, path_hint: String, adopt: bool, lock: Dictionary, verify: Callable = Callable(), keep_old: bool = false) -> Dictionary:
 	if not valid_name(name):
 		return _fail("\"%s\": not a valid addon name. Fix the key in addonkit.cfg / addonkit.lock." % name)
 	var live := _addons_root.path_join(name)
@@ -178,8 +267,9 @@ func install_one(name: String, url: String, expected_sha: String, path_hint: Str
 			_move(old_dir, live)
 		remove_tree(new_dir)
 		return _fail("%s: cannot move the new files into %s; the previous version was restored." % [name, live])
-	remove_tree(old_dir)
-	return {"ok": true, "sha256": sha, "path": loc.prefix, "error": ""}
+	if not keep_old:
+		remove_tree(old_dir)
+	return {"ok": true, "sha256": sha, "path": loc.prefix, "error": "", "old_dir": old_dir if keep_old and had_old else ""}
 
 
 func uninstall(name: String) -> int:

@@ -76,6 +76,18 @@ func test_splice_autoloads_noop() -> void:
 	check_eq(r.text, text, "text identical")
 
 
+func test_splice_autoloads_noop_owned_only_section() -> void:
+	# The layout splice_autoloads itself creates: only owned lines, after a
+	# blank line (and a comment) below the header.
+	for text in ["config_version=5\n\n[autoload]\n\nX=\"*res://x.gd\"\nY=\"*res://y.gd\"\n",
+			"[autoload]\r\n; mine\r\n\r\nX=\"*res://x.gd\"\r\nY=\"*res://y.gd\"\r\n\r\n[display]\r\nx=1\r\n"]:
+		var want := [{"name": "X", "path": "res://x.gd"}, {"name": "Y", "path": "res://y.gd"}]
+		var r := ProjectText.splice_autoloads(text, want, PackedStringArray(["X", "Y"]))
+		check(r.ok, "ok " + str(r.error))
+		check(not r.changed, "unchanged")
+		check_eq(r.text, text, "text identical")
+
+
 func test_splice_autoloads_refuses_multiline() -> void:
 	var text := "[autoload]\nX={\n\"a\": 1\n}\n"
 	var r := ProjectText.splice_autoloads(text, [{"name": "X", "path": "res://x.gd"}], PackedStringArray())

@@ -16,12 +16,18 @@ extends RefCounted
 ##      get detection suggestions in messages (never applied). --frozen also
 ##      fails when the planned ownership differs from the lock's
 ##      autoloads/files.
-##   4. phase 2: swap each addon into place, then write the lock, remove
-##      orphans, then enable the plugins of addons new to the lock in this run
-##      (not an adopted folder) and drop the removed ones from
-##      editor_plugins/enabled (only that line of project.godot). Addons
-##      already in the lock (reinstalled or updated) and an adopted folder keep
-##      whatever enabled state project.godot has.
+##   4. phase 2 (extra paths are first extracted to staging): 0. move the
+##      managed paths that leave aside; 1. swap each addon folder, then the
+##      managed paths of changed addons; 2. copy missing seed paths; 3. one
+##      text edit of project.godot: enable the plugins of addons new to the
+##      lock in this run (not an adopted folder), drop the removed ones from
+##      editor_plugins/enabled, and rewrite the [autoload] lines addonkit owns;
+##      4. write the lock; 5. delete the removed addons' folders. Everything
+##      replaced in 0-1 stays in staging (.old) until the lock is written: any
+##      failure up to the lock write restores the folders, extra paths,
+##      project.godot and addonkit.lock. Addons already in the lock
+##      (reinstalled or updated) and an adopted folder keep whatever enabled
+##      state project.godot has.
 ##      Every command result also carries enable / disable / updated (sorted
 ##      names: new to the lock, removed, and re-swapped addons that were
 ##      already locked), empty when nothing applies or on failure, and
@@ -56,14 +62,16 @@ var manage_plugins := true
 ## checks run either way.
 var manage_autoloads := true
 ## Optional hook: called once, synchronously, with the names about to be
-## uninstalled, before the first folder is deleted.
+## uninstalled, after the new addons and extra paths are in place and before
+## project.godot is edited and the first addon folder is deleted.
 var before_remove: Callable
 
 var project_root: String
 var manifest_path: String
 var lock_path: String
 var addons_root: String
-## Its [editor_plugins] enabled line is edited when save_project_settings is on.
+## Its [editor_plugins] enabled line and [autoload] lines are edited when
+## save_project_settings is on.
 var project_file: String
 var _fetcher
 
@@ -392,10 +400,42 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 				stale.append("%s (autoloads or extra paths changed)" % name)
 		if not stale.is_empty():
 			return _fail("addonkit.lock is out of date for %s; run `install` (or `update`) without --frozen to refresh it." % ", ".join(stale), msgs)
-	# Phase 2: swap into place.
+	# Extra-path sources, extracted to staging before anything in the project
+	# changes (leftovers of an interrupted run are cleaned first).
+	Installer.clean_staging(staging_root)
+	var staging := ProjectSettings.globalize_path(staging_root)
+	var prep: Dictionary = await _extract_paths(provider, target, todo, old, eff, staging)
+	if not prep.ok:
+		Installer.clean_staging(staging_root)
+		return _fail("%s Nothing was changed." % prep.error, msgs)
+	var doomed := PackedStringArray()
+	for name in _sorted(old):
+		if not target.has(name):
+			doomed.append(name)
+	# Phase 2. Steps 0-3 (and the lock write) record what they replace in `rb`;
+	# any failure there puts everything back (_roll_back).
+	var rb := {"journal": [], "project": null, "project_written": false, "lock": null, "lock_written": false}
+	if FileAccess.file_exists(project_file):
+		rb.project = FileAccess.get_file_as_bytes(project_file)
+	if FileAccess.file_exists(lock_path):
+		rb.lock = FileAccess.get_file_as_bytes(lock_path)
+	# 0. Remove the managed paths that leave (moved aside, not deleted).
+	var n_old := 0
+	for e in eff.paths_remove:
+		var live := _rel_abs(e.rel)
+		if not Installer.exists_any(live):
+			continue
+		var old_abs := staging.path_join("%s.paths.old" % e.owner).path_join(str(n_old))
+		n_old += 1
+		if Installer.swap_in("", live, old_abs) != OK:
+			return _fail(_roll_back(rb, "%s: cannot move %s aside." % [e.owner, e.rel], cmd), msgs)
+		rb.journal.append({"live": live, "old": old_abs, "label": "res://" + e.rel})
+	# 1. Swap addon folders, then the managed paths of each changed package.
 	var inst = Installer.new(_CachedFetcher.new(provider), addons_root, staging_root)
 	var new_lock := {}
-	var swapped := PackedStringArray()
+	var addons_abs := ProjectSettings.globalize_path(addons_root)
+	if not todo.is_empty():
+		_note_mkdir(rb, addons_abs)
 	for name in names:
 		var t: Dictionary = target[name]
 		var own: Dictionary = eff.owned.get(name, {})
@@ -404,11 +444,10 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			"autoloads": own.get("autoloads", {}), "files": own.get("files", []),
 			"declared": info[name].declared if info.has(name) else old.get(name, {}).get("declared", {})}
 		if todo.has(name):
-			var r: Dictionary = await inst.install_one(name, t.url, t.sha256, t.path_hint, name == adopt_name, old)
+			var r: Dictionary = await inst.install_one(name, t.url, t.sha256, t.path_hint, name == adopt_name, old, Callable(), true)
 			if not r.ok:
-				return _fail("%s%s addonkit.lock was not changed; fix the problem and re-run `%s`." % [
-					r.error, _roll_back_new(inst, swapped, target, old, adopt_name), cmd], msgs)
-			swapped.append(name)
+				return _fail(_roll_back(rb, r.error, cmd), msgs)
+			rb.journal.append({"live": addons_abs.path_join(name), "old": r.old_dir, "label": addons_root.path_join(name)})
 			entry.sha256 = r.sha256
 			entry.path = r.path
 			if old.has(name) and old[name].version != t.version:
@@ -419,24 +458,31 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			entry.path = old[name].path
 			msgs.append("%s %s up to date" % [name, t.version])
 		new_lock[name] = entry
-	var wrote_lock := false
-	if not frozen and (st.lock_exists or not new_lock.is_empty()):
-		var err := ConfigIO.write_lock(lock_path, new_lock)
-		if err != OK:
-			return _fail("cannot write %s (%s); the addons were installed, re-run `install` to record them." % [lock_path, error_string(err)], msgs)
-		wrote_lock = true
-	var removed := PackedStringArray()
-	var doomed := PackedStringArray()
-	for name in _sorted(old):
-		if not target.has(name):
-			doomed.append(name)
+	for e in eff.paths_swap:
+		var src := staging.path_join("%s.paths.new" % e.owner).path_join(e.rel)
+		if not prep.extracted.has(src):
+			continue # unchanged package, path already in place
+		var live := _rel_abs(e.rel)
+		var old_abs := staging.path_join("%s.paths.old" % e.owner).path_join(str(n_old))
+		n_old += 1
+		var had := Installer.exists_any(live)
+		_note_mkdir(rb, live.get_base_dir())
+		if Installer.swap_in(src, live, old_abs) != OK:
+			return _fail(_roll_back(rb, "%s: cannot move %s into place." % [e.owner, e.rel], cmd), msgs)
+		rb.journal.append({"live": live, "old": old_abs if had else "", "label": "res://" + e.rel})
+	# 2. Seeds, only where nothing exists now.
+	for e in eff.paths_seed:
+		var live := _rel_abs(e.rel)
+		if Installer.exists_any(live):
+			continue
+		var src := staging.path_join("%s.paths.new" % e.owner).path_join(e.rel)
+		_note_mkdir(rb, live.get_base_dir())
+		if Installer.swap_in(src, live, "") != OK:
+			return _fail(_roll_back(rb, "%s: cannot copy %s into place." % [e.owner, e.rel], cmd), msgs)
+		rb.journal.append({"live": live, "old": "", "label": "res://" + e.rel})
+		msgs.append("copied %s (seed)" % e.rel)
 	if not doomed.is_empty() and before_remove.is_valid():
 		before_remove.call(doomed)
-	for name in doomed:
-		if inst.uninstall(name) != OK:
-			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
-		removed.append(name)
-		msgs.append("removed %s" % name)
 	# Only addons new to the lock whose folder did not exist before are enabled,
 	# and only when the folder has a plugin.cfg (a library addon has no editor
 	# plugin to enable; the dock enables every name listed here).
@@ -451,10 +497,30 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 				enable.append(name)
 		elif old.has(name):
 			updated.append(name)
-	if manage_plugins and (not enable.is_empty() or not removed.is_empty()):
-		var p := Installer.update_plugin_list(enable, removed, addons_root, project_file if save_project_settings else "")
-		if not p.ok:
-			return _fail("%s. The addons and addonkit.lock are up to date; enable or disable the plugins in Project Settings > Plugins." % p.error, msgs)
+	# 3. One text edit of project.godot: the plugin list and [autoload].
+	var plugins_change := manage_plugins and (not enable.is_empty() or not doomed.is_empty())
+	var pw := _write_project(rb, plugins_change, enable, doomed, eff, old)
+	if not pw.ok:
+		return _fail(_roll_back(rb, pw.error, cmd), msgs)
+	msgs.append_array(pw.messages)
+	# 4. The lock.
+	var wrote_lock := false
+	if not frozen and (st.lock_exists or not new_lock.is_empty()):
+		rb.lock_written = true
+		var err := ConfigIO.write_lock(lock_path, new_lock)
+		if err != OK:
+			return _fail(_roll_back(rb, "cannot write %s (%s)." % [lock_path, error_string(err)], cmd), msgs)
+		wrote_lock = true
+	if plugins_change:
+		Installer.update_plugin_list(enable, doomed, addons_root, "")
+	Installer.clean_staging(staging_root)
+	# 5. Orphans' folders.
+	var removed := PackedStringArray()
+	for name in doomed:
+		if inst.uninstall(name) != OK:
+			return _fail("%s: cannot delete %s; remove the folder by hand." % [name, addons_root.path_join(name)], msgs)
+		removed.append(name)
+		msgs.append("removed %s" % name)
 	if wrote_lock:
 		var keep: Array = []
 		for name in new_lock:
@@ -462,6 +528,151 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		provider.prune(keep)
 	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated,
 		"autoloads_plan": {"set": eff.set, "remove": eff.remove}}
+
+
+## Absolute path of a project-relative path.
+func _rel_abs(rel: String) -> String:
+	return ProjectSettings.globalize_path(project_root.path_join(rel))
+
+
+## Records the topmost missing folder of `abs_dir` (created by the next move),
+## so a roll back removes it again when it is left empty.
+static func _note_mkdir(rb: Dictionary, abs_dir: String) -> void:
+	var top := ""
+	var d := abs_dir
+	while d != "" and not DirAccess.dir_exists_absolute(d):
+		top = d
+		var up := d.get_base_dir()
+		if up == d:
+			break
+		d = up
+	if top != "":
+		rb.journal.append({"mkdir": top})
+
+
+## Extracts, from each package's verified archive, the extra paths phase 2
+## places: every managed path of a package swapped in this run, the managed
+## paths an unchanged package does not have in place yet (new to its lock
+## `files` or missing on disk), and every seed path. Each goes to
+## <staging>/<owner>.paths.new/<rel>. {ok, error, extracted: {abs src: true}}
+func _extract_paths(provider, target: Dictionary, todo: Array, old: Dictionary, eff: Dictionary, staging: String) -> Dictionary:
+	var out := {"ok": false, "error": "", "extracted": {}}
+	var rels := {} # owner -> PackedStringArray
+	for e in eff.paths_swap:
+		var prev: Array = old.get(e.owner, {}).get("files", [])
+		if not todo.has(e.owner) and prev.has(e.rel) and Installer.exists_any(_rel_abs(e.rel)):
+			continue
+		if not rels.has(e.owner):
+			rels[e.owner] = PackedStringArray()
+		rels[e.owner].append(e.rel)
+	for e in eff.paths_seed:
+		if not rels.has(e.owner):
+			rels[e.owner] = PackedStringArray()
+		rels[e.owner].append(e.rel)
+	for owner in _sorted(rels):
+		var t: Dictionary = target[owner]
+		var b: Dictionary = await provider.bytes_for(t.url, t.sha256)
+		if not b.ok:
+			out.error = "%s: download failed: %s" % [owner, b.error]
+			return out
+		if t.sha256 != "" and Archive.sha256_bytes(b.bytes) != t.sha256:
+			out.error = "%s: checksum mismatch (expected %s, got %s). Run `update %s` to refresh addonkit.lock." % [
+				owner, t.sha256, Archive.sha256_bytes(b.bytes), owner]
+			return out
+		if DirAccess.make_dir_recursive_absolute(staging) != OK:
+			out.error = "%s: cannot create staging folder %s." % [owner, staging_root]
+			return out
+		var zip_path := staging.path_join(owner + ".paths.zip")
+		var f := FileAccess.open(zip_path, FileAccess.WRITE)
+		if f == null:
+			out.error = "%s: cannot write %s." % [owner, zip_path]
+			return out
+		f.store_buffer(b.bytes)
+		var werr := f.get_error()
+		f.close()
+		var dest := staging.path_join(owner + ".paths.new")
+		var ex := {"ok": false, "error": "cannot write %s" % zip_path}
+		if werr == OK:
+			ex = Archive.extract_paths(zip_path, Archive.root_of(zip_path), rels[owner], dest)
+		DirAccess.remove_absolute(zip_path)
+		if not ex.ok:
+			out.error = "%s: cannot extract its extra paths: %s." % [owner, ex.error]
+			return out
+		for rel in rels[owner]:
+			out.extracted[dest.path_join(rel)] = true
+	out.ok = true
+	return out
+
+
+## Step 3: edits project.godot once, as text: the plugin list (when
+## `plugins_change`) and [autoload] (when manage_autoloads). Written only when
+## save_project_settings is on and the text changed; the write is recorded in
+## `rb`. {ok, error, messages}
+func _write_project(rb: Dictionary, plugins_change: bool, enable: PackedStringArray, disable: PackedStringArray, eff: Dictionary, old: Dictionary) -> Dictionary:
+	var out := {"ok": true, "error": "", "messages": PackedStringArray()}
+	if not save_project_settings or not FileAccess.file_exists(project_file):
+		return out
+	if not plugins_change and not manage_autoloads:
+		return out
+	var text := FileAccess.get_file_as_string(project_file)
+	var edited := text
+	if plugins_change:
+		var sp := ProjectText.splice_plugins(edited, enable, disable, addons_root)
+		if sp.parse:
+			out.ok = false
+			out.error = "cannot parse %s; fix it, then re-run." % project_file
+			return out
+		if not sp.ok:
+			out.ok = false
+			out.error = "cannot safely edit the plugin list in %s%s." % [project_file, " (%s)" % sp.error if sp.error != "" else ""]
+			return out
+		edited = sp.text
+	if manage_autoloads:
+		# Owned names that are neither kept nor removed (changed by hand) stay.
+		var owned := PackedStringArray()
+		for n in eff.owned_before:
+			if eff.set.has(n) or eff.remove.has(n):
+				owned.append(n)
+		var before := {}
+		var ra := ProjectText.read_autoloads(edited)
+		if ra.ok:
+			for e in ra.entries:
+				before[e[0]] = e[1]
+		var sa := ProjectText.splice_autoloads(edited, eff.want, owned)
+		if not sa.ok:
+			out.ok = false
+			out.error = "cannot safely edit [autoload] in %s (%s)." % [project_file, sa.error]
+			return out
+		edited = sa.text
+		for w in eff.want:
+			if before.get(w.name, "") != "*" + str(w.path):
+				out.messages.append("autoload added %s (%s)" % [w.name, _owner_of(eff.owned, w.name)])
+		for n in eff.remove:
+			out.messages.append("autoload removed %s (%s)" % [n, _owner_of(old, n)])
+	if edited == text:
+		return out
+	var f := FileAccess.open(project_file, FileAccess.WRITE)
+	if f == null:
+		out.ok = false
+		out.error = "cannot write %s (%s)." % [project_file, error_string(FileAccess.get_open_error())]
+		return out
+	rb.project_written = true
+	f.store_string(edited)
+	var err := f.get_error()
+	f.close()
+	if err != OK:
+		out.ok = false
+		out.error = "cannot write %s (%s)." % [project_file, error_string(err)]
+	return out
+
+
+## The package owning autoload `autoload_name` in `owned` ({pkg: {autoloads}},
+## as in Effects.plan's `owned` or a lock), "?" when none.
+static func _owner_of(owned: Dictionary, autoload_name: String) -> String:
+	for p in owned:
+		if owned[p].get("autoloads", {}).has(autoload_name):
+			return p
+	return "?"
 
 
 ## The consumer metadata of a manifest (direct) entry: only the effect keys it
@@ -642,31 +853,52 @@ static func _sorted_list(a: Array) -> Array:
 	return out
 
 
-## After a phase-2 failure: addons swapped in this run that are new to the lock
-## (and not adopted) had no folder before, so they are uninstalled again, else
-## re-running the command would refuse them as unmanaged. Addons the lock
-## already managed (or the adopted one) keep their new files; re-running the
-## same command finishes the job. Returns the sentence for the error message.
-func _roll_back_new(inst, swapped: PackedStringArray, target: Dictionary, old: Dictionary, adopt_name: String) -> String:
-	var kept := PackedStringArray()
-	var removed := PackedStringArray()
+## After a failure in phase 2 before the lock is in place: puts back
+## everything `rb` recorded, newest first (new content removed, the .old
+## copies moved back, created folders removed when empty, project.godot and
+## addonkit.lock rewritten with their saved bytes). Returns the error message.
+func _roll_back(rb: Dictionary, error: String, cmd: String) -> String:
 	var stuck := PackedStringArray()
-	for name in swapped:
-		var label := "%s %s" % [name, target[name].version]
-		if old.has(name) or name == adopt_name:
-			kept.append(label)
-		elif inst.uninstall(name) == OK:
-			removed.append(label)
-		else:
-			stuck.append(addons_root.path_join(name))
-	var out := ""
-	if not kept.is_empty():
-		out += " Kept from this run: %s." % ", ".join(kept)
-	if not removed.is_empty():
-		out += " Removed again (new in this run): %s." % ", ".join(removed)
+	if rb.project_written and not _put_bytes(project_file, rb.project):
+		stuck.append(project_file)
+	if rb.lock_written and not _put_bytes(lock_path, rb.lock):
+		stuck.append(lock_path)
+	var j: Array = rb.journal
+	for i in range(j.size() - 1, -1, -1):
+		var e: Dictionary = j[i]
+		if e.has("mkdir"):
+			_remove_empty_dirs(e.mkdir)
+		elif Installer.restore(e.live, e.old) != OK:
+			stuck.append("%s (its previous copy is in %s)" % [e.label, e.old] if e.old != "" else e.label)
 	if not stuck.is_empty():
-		out += " Could not remove %s; delete it by hand before re-running." % ", ".join(stuck)
-	return out
+		return "%s Could not restore %s; check it by hand before re-running `%s`." % [error, ", ".join(stuck), cmd]
+	Installer.clean_staging(staging_root)
+	return "%s Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were. Fix the problem and re-run `%s`." % [error, cmd]
+
+
+## Writes `saved` (bytes, or null = the file did not exist) back to `path`.
+static func _put_bytes(path: String, saved) -> bool:
+	if saved == null:
+		return not FileAccess.file_exists(path) or DirAccess.remove_absolute(ProjectSettings.globalize_path(path)) == OK
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_buffer(saved)
+	var err := f.get_error()
+	f.close()
+	return err == OK
+
+
+## Removes `abs_dir` and its sub-folders when they hold no files.
+static func _remove_empty_dirs(abs_dir: String) -> void:
+	var da := DirAccess.open(abs_dir)
+	if da == null:
+		return
+	da.include_hidden = true
+	for d in da.get_directories():
+		if not da.is_link(abs_dir.path_join(d)):
+			_remove_empty_dirs(abs_dir.path_join(d))
+	DirAccess.remove_absolute(abs_dir) # fails, harmlessly, when not empty
 
 
 # --- helpers ----------------------------------------------------------------
