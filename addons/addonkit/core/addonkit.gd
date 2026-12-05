@@ -7,7 +7,15 @@ extends RefCounted
 ##   2. build a target {name: {version, tag, url, sha256, path_hint, source,
 ##      requested_by}} from the lock (when it covers the manifest) or a resolve
 ##   3. phase 1: download + verify everything to install; any failure aborts
-##      before a folder changes
+##      before a folder changes. Then the declared effects (autoloads and extra
+##      paths) of the whole target are merged (addonkit.cfg over the addon's
+##      plugin.cfg; an unchanged addon's plugin.cfg metadata comes from the
+##      lock's `declared`), checked against the archives, project.godot and the
+##      file system, and planned (Effects.plan). Any conflict rejects the run
+##      with every conflict listed and nothing written. Addons without metadata
+##      get detection suggestions in messages (never applied). --frozen also
+##      fails when the planned ownership differs from the lock's
+##      autoloads/files.
 ##   4. phase 2: swap each addon into place, then write the lock, remove
 ##      orphans, then enable the plugins of addons new to the lock in this run
 ##      (not an adopted folder) and drop the removed ones from
@@ -16,7 +24,10 @@ extends RefCounted
 ##      whatever enabled state project.godot has.
 ##      Every command result also carries enable / disable / updated (sorted
 ##      names: new to the lock, removed, and re-swapped addons that were
-##      already locked), empty when nothing applies or on failure.
+##      already locked), empty when nothing applies or on failure, and
+##      autoloads_plan {set: {name: path}, remove: PackedStringArray} (the
+##      [autoload] entries addonkit wants and the owned ones it drops; empty on
+##      failure).
 ##   5. after success, cached zips of urls no longer in the lock are pruned
 
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
@@ -27,6 +38,9 @@ const Archive = preload("res://addons/addonkit/core/archive.gd")
 const SourceGithub = preload("res://addons/addonkit/core/source_github.gd")
 const GithubProvider = preload("res://addons/addonkit/core/github_provider.gd")
 const LockPlan = preload("res://addons/addonkit/core/lock_plan.gd")
+const Effects = preload("res://addons/addonkit/core/effects.gd")
+const Detect = preload("res://addons/addonkit/core/detect.gd")
+const ProjectText = preload("res://addons/addonkit/core/project_text.gd")
 
 const ROOT := "<root>"
 
@@ -37,10 +51,15 @@ var save_project_settings := true
 ## ProjectSettings nor project.godot); the editor dock enables and disables
 ## plugins itself, using the enable / disable lists of the result.
 var manage_plugins := true
+## When false, the core never edits [autoload] in project.godot; the editor
+## dock applies the result's autoloads_plan itself. Planning and the conflict
+## checks run either way.
+var manage_autoloads := true
 ## Optional hook: called once, synchronously, with the names about to be
 ## uninstalled, before the first folder is deleted.
 var before_remove: Callable
 
+var project_root: String
 var manifest_path: String
 var lock_path: String
 var addons_root: String
@@ -63,6 +82,7 @@ class _CachedFetcher:
 
 func _init(fetcher, project_root: String = "res://") -> void:
 	_fetcher = fetcher
+	self.project_root = project_root
 	manifest_path = project_root.path_join("addonkit.cfg")
 	lock_path = project_root.path_join("addonkit.lock")
 	addons_root = project_root.path_join("addons")
@@ -332,6 +352,7 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 	var msgs := PackedStringArray()
 	var names := _sorted(target)
 	var todo: Array = []
+	var info := {} # name -> _probe() result, for the addons swapped in this run
 	# Phase 1: everything that could fail before a folder changes.
 	for name in names:
 		var t: Dictionary = target[name]
@@ -352,14 +373,36 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 				name, t.sha256, got, name], msgs)
 		if not current:
 			todo.append(name)
+			var probe := _probe(name, t.path_hint, b.bytes, _consumer(st.manifest, name))
+			if not probe.ok:
+				return _fail("%s Nothing was changed." % probe.error, msgs)
+			info[name] = probe
+			msgs.append_array(probe.messages)
+	# Declared effects of the whole target, checked before anything is written.
+	var eff := _plan_effects(st, target, info, adopt_name)
+	if not eff.ok:
+		return _fail("%s Nothing was changed." % "\n".join(eff.conflicts), msgs)
+	msgs.append_array(eff.warnings)
+	if frozen:
+		var stale := PackedStringArray()
+		for name in names:
+			var own: Dictionary = eff.owned.get(name, {"autoloads": {}, "files": []})
+			var o: Dictionary = old.get(name, {})
+			if own.autoloads != o.get("autoloads", {}) or _sorted_list(own.files) != _sorted_list(o.get("files", [])):
+				stale.append("%s (autoloads or extra paths changed)" % name)
+		if not stale.is_empty():
+			return _fail("addonkit.lock is out of date for %s; run `install` (or `update`) without --frozen to refresh it." % ", ".join(stale), msgs)
 	# Phase 2: swap into place.
 	var inst = Installer.new(_CachedFetcher.new(provider), addons_root, staging_root)
 	var new_lock := {}
 	var swapped := PackedStringArray()
 	for name in names:
 		var t: Dictionary = target[name]
+		var own: Dictionary = eff.owned.get(name, {})
 		var entry := {"version": t.version, "source": t.source, "tag": t.tag, "url": t.url,
-			"sha256": t.sha256, "path": t.path_hint, "requested_by": t.requested_by}
+			"sha256": t.sha256, "path": t.path_hint, "requested_by": t.requested_by,
+			"autoloads": own.get("autoloads", {}), "files": own.get("files", []),
+			"declared": info[name].declared if info.has(name) else old.get(name, {}).get("declared", {})}
 		if todo.has(name):
 			var r: Dictionary = await inst.install_one(name, t.url, t.sha256, t.path_hint, name == adopt_name, old)
 			if not r.ok:
@@ -417,7 +460,186 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		for name in new_lock:
 			keep.append(new_lock[name].url)
 		provider.prune(keep)
-	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated}
+	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated,
+		"autoloads_plan": {"set": eff.set, "remove": eff.remove}}
+
+
+## The consumer metadata of a manifest (direct) entry: only the effect keys it
+## sets. Transitive dependencies have none.
+static func _consumer(manifest: Dictionary, name: String) -> Dictionary:
+	var c := {}
+	if manifest.has(name):
+		for k in ConfigIO.EFFECT_KEYS:
+			if manifest[name].has(k):
+				c[k] = manifest[name][k]
+	return c
+
+
+## Reads a verified archive before anything is installed: writes the bytes to
+## <staging>/<name>.probe.zip, locates the addon, parses the author metadata
+## of its plugin.cfg, lists the entries and, for metadata neither source
+## declares, runs detection. The probe zip is always deleted.
+## {ok, error, declared, root, prefix, entries, messages}
+func _probe(name: String, path_hint: String, bytes: PackedByteArray, consumer: Dictionary) -> Dictionary:
+	var out := {"ok": false, "error": "", "declared": {}, "root": "", "prefix": "",
+		"entries": PackedStringArray(), "messages": PackedStringArray()}
+	var staging := ProjectSettings.globalize_path(staging_root)
+	if DirAccess.make_dir_recursive_absolute(staging) != OK:
+		out.error = "%s: cannot create staging folder %s." % [name, staging_root]
+		return out
+	var zip_path := staging.path_join(name + ".probe.zip")
+	var f := FileAccess.open(zip_path, FileAccess.WRITE)
+	if f == null:
+		out.error = "%s: cannot write %s." % [name, zip_path]
+		return out
+	f.store_buffer(bytes)
+	var err := f.get_error()
+	f.close()
+	if err != OK:
+		DirAccess.remove_absolute(zip_path)
+		out.error = "%s: cannot write %s." % [name, zip_path]
+		return out
+	var loc := Archive.locate(zip_path, name, path_hint)
+	if not loc.ok:
+		DirAccess.remove_absolute(zip_path)
+		out.error = loc.error
+		return out
+	out.prefix = loc.prefix
+	out.root = Archive.root_of(zip_path)
+	out.entries = Archive.list(zip_path)
+	var pa := Effects.parse_author(loc.plugin_cfg_text)
+	if pa.ok:
+		out.declared = pa.declared
+	else:
+		out.messages.append("%s: %s; its [autoloads] and [extra_paths] were ignored." % [name, pa.error])
+	var have_autoloads: bool = consumer.has("autoloads") or out.declared.has("autoloads")
+	var have_paths: bool = consumer.has("extra_paths") or out.declared.has("extra_paths")
+	if not (have_autoloads and have_paths):
+		var found := Detect.scan(zip_path, loc.prefix, loc.plugin_cfg_text, name)
+		out.messages.append_array(Detect.messages(name, found, have_autoloads, have_paths))
+	DirAccess.remove_absolute(zip_path)
+	out.ok = true
+	return out
+
+
+## Merges the metadata of every target addon and runs Effects.plan against
+## project.godot, the lock and the file system. Adds the merge errors and the
+## files missing from swapped archives to the plan's conflicts (ok false then).
+func _plan_effects(st: Dictionary, target: Dictionary, info: Dictionary, adopt_name: String) -> Dictionary:
+	var old: Dictionary = st.lock
+	var lines := PackedStringArray()
+	var packages := {}
+	var any_autoloads := false
+	for name in _sorted(target):
+		var declared: Dictionary = info[name].declared if info.has(name) else old.get(name, {}).get("declared", {})
+		var m := Effects.merge(name, _consumer(st.manifest, name), declared)
+		if not m.ok:
+			lines.append("%s. Fix its entry in addonkit.cfg (a key set there replaces the addon's plugin.cfg one; {} turns it off)." % m.error)
+			packages[name] = {"autoloads": {}, "extra_paths": {}, "adopt": name == adopt_name}
+			continue
+		packages[name] = {"autoloads": m.autoloads, "extra_paths": m.extra_paths, "adopt": name == adopt_name}
+		any_autoloads = any_autoloads or not m.autoloads.is_empty()
+		if info.has(name):
+			lines.append_array(_missing_in_archive(name, target[name].version, info[name], m))
+	for name in old:
+		any_autoloads = any_autoloads or not old[name].get("autoloads", {}).is_empty()
+	var project := []
+	if FileAccess.file_exists(project_file):
+		var ra := ProjectText.read_autoloads(FileAccess.get_file_as_string(project_file))
+		if ra.ok:
+			project = ra.entries
+		elif any_autoloads:
+			lines.append("cannot parse %s; fix it, then re-run (addonkit needs its [autoload] section)." % project_file)
+	var root := project_root
+	var exists := func(rel: String) -> bool:
+		var g := ProjectSettings.globalize_path(root.path_join(rel))
+		return DirAccess.dir_exists_absolute(g) or FileAccess.file_exists(g)
+	var eff := Effects.plan({"packages": packages, "order": _dep_order(target), "lock": old,
+		"project": project, "exists": exists})
+	lines.append_array(eff.conflicts)
+	eff.conflicts = lines
+	eff.ok = lines.is_empty()
+	return eff
+
+
+## Conflict lines for declared extra paths and autoload files that the
+## verified archive of `name` does not contain.
+static func _missing_in_archive(name: String, version: String, probe: Dictionary, m: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	var entries: PackedStringArray = probe.entries
+	var managed := []
+	var rels: Array = m.extra_paths.keys()
+	rels.sort()
+	for rel in rels:
+		if m.extra_paths[rel] == "managed":
+			managed.append(rel)
+		if not _in_archive(entries, probe.root + rel):
+			out.append("%s: extra path %s is not in the archive of %s %s. Fix \"extra_paths\" for %s in addonkit.cfg (it replaces the addon's plugin.cfg one)." % [
+				name, rel, name, version, name])
+	var addon := "res://addons/%s/" % name
+	var names: Array = m.autoloads.keys()
+	names.sort()
+	for n in names:
+		var path: String = m.autoloads[n]
+		if not Effects.owns_path(name, managed, path):
+			continue # Effects.plan reports it
+		var entry: String = probe.prefix + path.substr(addon.length()) if path.begins_with(addon) else probe.root + path.trim_prefix("res://")
+		if not entries.has(entry):
+			out.append("%s: autoload %s points at %s, which is not in the archive of %s %s. Fix \"autoloads\" for %s in addonkit.cfg (it replaces the addon's plugin.cfg one)." % [
+				name, n, path, name, version, name])
+	return out
+
+
+## True when `full` is an entry of the archive, or a folder with entries.
+static func _in_archive(entries: PackedStringArray, full: String) -> bool:
+	if entries.has(full):
+		return true
+	for e in entries:
+		if e.begins_with(full + "/"):
+			return true
+	return false
+
+
+## Target names with every addon after the addons it requests (from
+## requested_by; "<root>" ignored), ties by name. A cycle is broken by name.
+static func _dep_order(target: Dictionary) -> Array:
+	var needs := {} # name -> {dependency: true}
+	for n in target:
+		needs[n] = {}
+	for n in target:
+		for r in target[n].get("requested_by", []):
+			if r != ROOT and r != n and target.has(r):
+				needs[r][n] = true
+	var names := _sorted(target)
+	var out := []
+	var placed := {}
+	while out.size() < names.size():
+		var pick := ""
+		for n in names:
+			if placed.has(n):
+				continue
+			var ready := true
+			for d in needs[n]:
+				if not placed.has(d):
+					ready = false
+					break
+			if ready:
+				pick = n
+				break
+		if pick == "":
+			for n in names:
+				if not placed.has(n):
+					pick = n
+					break
+		out.append(pick)
+		placed[pick] = true
+	return out
+
+
+static func _sorted_list(a: Array) -> Array:
+	var out := a.duplicate()
+	out.sort()
+	return out
 
 
 ## After a phase-2 failure: addons swapped in this run that are new to the lock
@@ -493,4 +715,5 @@ static func _sorted(d: Dictionary) -> Array:
 
 static func _fail(error: String, messages: PackedStringArray = PackedStringArray()) -> Dictionary:
 	return {"ok": false, "messages": messages, "error": error,
-		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray()}
+		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray(),
+		"autoloads_plan": {"set": {}, "remove": PackedStringArray()}}
