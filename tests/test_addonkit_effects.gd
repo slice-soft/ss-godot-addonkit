@@ -608,3 +608,15 @@ func test_unchanged_package_autoload_in_owned_path_checked() -> void:
 	check(not r.ok, "rejected")
 	check(r.error.contains("autoload Gone points at res://ggs/components/gone.gd"), "names the missing one: " + r.error)
 	check(not r.error.contains("autoload Comp"), "the present one passes: " + r.error)
+
+
+func test_global_class_autoload_name_rejected() -> void:
+	var w := EffectsWorld.world(self, "globalcls")
+	EffectsWorld.manifest(w, {"savekit": "^1.0.0"})
+	w.ak.global_classes = func() -> Array: return [{"class": "SaveManager", "path": "res://save_manager.gd"}]
+	var proj := EffectsWorld.bytes(w.root + "/project.godot")
+	var r: Dictionary = await _install(w)
+	check(not r.ok, "rejected")
+	check(r.error.contains("savekit: autoload 'SaveManager' collides with a global script class"), "names it: " + r.error)
+	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot identical")
+	check(not _dir(w, "addons/savekit"), "nothing installed")

@@ -66,6 +66,11 @@ var manage_autoloads := true
 ## project.godot is edited and the first addon folder is deleted.
 var before_remove: Callable
 
+## Returns the project's global script classes (as
+## ProjectSettings.get_global_class_list()); tests replace it. An autoload may
+## not be named like one of them.
+var global_classes: Callable = func() -> Array: return ProjectSettings.get_global_class_list()
+
 ## Tests only: replaces Installer.swap_in for extra paths (see _swap_path).
 var _swap_hook: Callable
 
@@ -769,11 +774,22 @@ func _plan_effects(st: Dictionary, target: Dictionary, info: Dictionary, adopt_n
 	var lines := PackedStringArray()
 	var packages := {}
 	var any_autoloads := false
+	var classes := {}
+	for c in global_classes.call():
+		classes[str(c.get("class", ""))] = true
 	for name in _sorted(target):
 		var declared: Dictionary = info[name].declared if info.has(name) else old.get(name, {}).get("declared", {})
 		var m := Effects.merge(name, _consumer(st.manifest, name), declared)
 		if not m.ok:
 			lines.append("%s. Fix its entry in addonkit.cfg (a key set there replaces the addon's plugin.cfg one; {} turns it off)." % m.error)
+			packages[name] = {"autoloads": {}, "extra_paths": {}, "adopt": name == adopt_name}
+			continue
+		var clash := false
+		for an in _sorted(m.autoloads):
+			if classes.has(an):
+				lines.append("%s: autoload '%s' collides with a global script class (class_name). Fix its entry in addonkit.cfg (a key set there replaces the addon's plugin.cfg one; {} turns it off)." % [name, an])
+				clash = true
+		if clash:
 			packages[name] = {"autoloads": {}, "extra_paths": {}, "adopt": name == adopt_name}
 			continue
 		packages[name] = {"autoloads": m.autoloads, "extra_paths": m.extra_paths, "adopt": name == adopt_name}

@@ -347,3 +347,10 @@ func test_plan_identical_value_outside_package_files_conflicts() -> void:
 	var r := Effects.plan(_input({"a": _pkg({"A": "res://elsewhere/a.gd"})}, {}, [["A", "*res://elsewhere/a.gd"]]))
 	check(not r.ok, "not ok")
 	check(_conflicts(r).contains("autoload A: res://elsewhere/a.gd is not inside a's files"), _conflicts(r))
+
+
+func test_merge_rejects_builtin_type_names() -> void:
+	for n in ["Vector2", "String", "int", "PackedByteArray", "Dictionary"]:
+		var r := Effects.merge("p", {}, {"autoloads": {n: "a.gd"}})
+		check(not r.ok, "rejects %s" % n)
+		check(r.error.contains("built-in type"), "says why: " + r.error)

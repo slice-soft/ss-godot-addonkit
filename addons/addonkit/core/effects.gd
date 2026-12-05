@@ -58,6 +58,8 @@ static func merge(name: String, consumer: Dictionary, declared: Dictionary) -> D
 			return _fail(out, name, "autoload '%s' is not a valid identifier" % an_s)
 		if ClassDB.class_exists(an_s) or Engine.has_singleton(an_s):
 			return _fail(out, name, "autoload '%s' collides with a built-in class or singleton" % an_s)
+		if is_builtin_type(an_s):
+			return _fail(out, name, "autoload '%s' collides with a built-in type" % an_s)
 		if not from_consumer and not p.begins_with("res://"):
 			var pe_rel := path_error(p)
 			if pe_rel != "":
@@ -85,6 +87,14 @@ static func merge(name: String, consumer: Dictionary, declared: Dictionary) -> D
 	out.autoloads = autoloads
 	out.extra_paths = extra
 	return out
+
+
+## True when `n` names a Variant type (int, String, Vector2, ...).
+static func is_builtin_type(n: String) -> bool:
+	for i in range(TYPE_MAX):
+		if type_string(i) == n:
+			return true
+	return false
 
 
 static func owns_path(name: String, managed: Array, res_path: String) -> bool:
