@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every tests/test_*.gd headlessly. Usage: GODOT=/path/to/godot bash tests/run_all.sh
+# Runs every tests/test_*.gd headlessly, then the headless boot check. Usage: GODOT=/path/to/godot bash tests/run_all.sh
 cd "$(dirname "$0")/.." || exit 1
 GODOT="${GODOT:-godot}"
 
@@ -26,6 +26,14 @@ for f in tests/test_*.gd; do
 		summary+="$name ... $last"$'\n'
 	fi
 done
+
+echo "----- headless boot -----"
+if bash tests/headless_boot.sh; then
+	summary+="headless_boot.sh ... PASS"$'\n'
+else
+	fail=1
+	summary+="headless_boot.sh ... FAILED"$'\n'
+fi
 
 echo "----- summary -----"
 printf '%s' "$summary"
