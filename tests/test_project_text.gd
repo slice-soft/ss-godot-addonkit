@@ -80,6 +80,29 @@ func test_splice_autoloads_refuses_multiline() -> void:
 	var text := "[autoload]\nX={\n\"a\": 1\n}\n"
 	var r := ProjectText.splice_autoloads(text, [{"name": "X", "path": "res://x.gd"}], PackedStringArray())
 	check(not r.ok, "refused")
+	check_eq(r.text, text, "text unchanged")
+	check(not r.changed, "not changed")
+
+
+func test_splice_autoloads_unparsable_input() -> void:
+	var text := "[autoload\nX=\n"
+	var r := ProjectText.splice_autoloads(text, [{"name": "X", "path": "res://x.gd"}], PackedStringArray())
+	check(not r.ok, "refused")
+	check_eq(r.error, "cannot parse project.godot", "error")
+	check_eq(r.text, text, "text unchanged")
+
+
+func test_splice_autoloads_trailing_comment_stays_with_next_section() -> void:
+	var text := "[autoload]\nU=\"*res://u.gd\"\n\n; display settings\n[display]\nx=1\n"
+	var r := ProjectText.splice_autoloads(text, [{"name": "X", "path": "res://x.gd"}], PackedStringArray())
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.text, "[autoload]\nU=\"*res://u.gd\"\nX=\"*res://x.gd\"\n\n; display settings\n[display]\nx=1\n", "inserted right after U")
+
+
+func test_splice_autoloads_no_final_newline_crlf() -> void:
+	var r := ProjectText.splice_autoloads("[autoload]\r\nU=\"*res://u.gd\"", [{"name": "X", "path": "res://x.gd"}], PackedStringArray())
+	check(r.ok, "ok " + str(r.error))
+	check_eq(r.text, "[autoload]\r\nU=\"*res://u.gd\"\r\nX=\"*res://x.gd\"", "old last line gains CRLF")
 
 
 func test_splice_plugins_same_as_before() -> void:

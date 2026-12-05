@@ -62,6 +62,9 @@ static func _splice_fail(text: String, msg: String) -> Dictionary:
 ## Name="*path" lines right after the last remaining line of [autoload]
 ## (creating the section at the end when absent). Returns {ok, text, changed, error}.
 static func splice_autoloads(text: String, want: Array, owned_before: PackedStringArray) -> Dictionary:
+	var pre := ConfigFile.new()
+	if pre.parse(text) != OK:
+		return _splice_fail(text, "cannot parse project.godot")
 	var cr := "\r" if text.contains("\r\n") else ""
 	var eol := cr + "\n"
 	var touched := {}
@@ -90,19 +93,17 @@ static func splice_autoloads(text: String, want: Array, owned_before: PackedStri
 		if not out.begins_with(text):
 			return _splice_fail(text, "cannot safely edit [autoload]")
 	else:
-		var end := lines.size()
 		var last := header
 		var removed := []
 		for i in range(header + 1, lines.size()):
 			if _strip_comment(lines[i]).begins_with("["):
-				end = i
 				break
 			var eq := lines[i].find("=")
 			if eq > 0 and touched.has(lines[i].substr(0, eq).strip_edges().trim_prefix("\"").trim_suffix("\"")):
 				if not _complete_value(lines[i].substr(eq + 1)):
 					return _splice_fail(text, "the value of %s in [autoload] spans several lines" % lines[i].substr(0, eq).strip_edges())
 				removed.append(i)
-			elif lines[i].strip_edges() != "":
+			elif lines[i].strip_edges() != "" and not lines[i].strip_edges().begins_with(";"):
 				last = i
 		var kept := PackedStringArray()
 		var at := 0
@@ -113,6 +114,8 @@ static func splice_autoloads(text: String, want: Array, owned_before: PackedStri
 			if i == last:
 				at = kept.size()
 		var no_final_eol := last == lines.size() - 1
+		if no_final_eol and cr != "" and not new_lines.is_empty():
+			kept[at - 1] += cr
 		var ins := PackedStringArray()
 		for j in new_lines.size():
 			ins.append(new_lines[j] + cr)
@@ -126,6 +129,8 @@ static func splice_autoloads(text: String, want: Array, owned_before: PackedStri
 		for j in ins.size():
 			rest.remove_at(at)
 		var orig := Array(lines)
+		if no_final_eol and cr != "" and not new_lines.is_empty():
+			orig[orig.size() - 1] += cr
 		for k in range(removed.size() - 1, -1, -1):
 			orig.remove_at(removed[k])
 		if rest != orig:
