@@ -99,6 +99,186 @@ static func owns_path(name: String, managed: Array, res_path: String) -> bool:
 	return false
 
 
+## Preflight for the whole target state. Pure: no file system, no project access
+## except through `input.exists` (rel -> bool). See the design spec, "Preflight and
+## conflict rules (#20)". Collects every conflict; `ok` is false iff there is one.
+static func plan(input: Dictionary) -> Dictionary:
+	var packages: Dictionary = input.get("packages", {})
+	var order: Array = input.get("order", [])
+	var lock: Dictionary = input.get("lock", {})
+	var exists: Callable = input.get("exists", Callable())
+	var project := {}
+	for e in input.get("project", []):
+		if not project.has(e[0]):
+			project[e[0]] = str(e[1])
+
+	# Lock ownership: autoload name -> [owner, path]; owned names in lock order.
+	var lock_autoload := {}
+	var owned_before := PackedStringArray()
+	for q in lock:
+		var la: Dictionary = lock[q].get("autoloads", {})
+		for n in la:
+			if not lock_autoload.has(n):
+				lock_autoload[n] = [str(q), str(la[n])]
+				owned_before.append(str(n))
+
+	var conflicts := PackedStringArray()
+	var warnings := PackedStringArray()
+	var accepted := {} # pkg -> {name: true}
+	var claimed_autoloads := {} # name -> [pkg, path]
+	var claimed_paths := [] # {rel, owner, mode}
+	var paths_swap := []
+	var paths_seed := []
+	var files_of := {} # pkg -> Array of rels (owned managed)
+	var owned := {}
+
+	for p in order:
+		if not packages.has(p):
+			continue
+		var pk: Dictionary = packages[p]
+		var autoloads: Dictionary = pk.get("autoloads", {})
+		var extra: Dictionary = pk.get("extra_paths", {})
+		var adopt: bool = pk.get("adopt", false)
+		var managed := []
+		for rel in extra:
+			if extra[rel] == "managed":
+				managed.append(str(rel))
+		accepted[p] = {}
+		files_of[p] = []
+		owned[p] = {"autoloads": {}, "files": files_of[p]}
+
+		var an: Array = autoloads.keys()
+		an.sort()
+		for n in an:
+			var path := str(autoloads[n])
+			if not owns_path(p, managed, path):
+				conflicts.append("autoload %s: %s is not inside %s's files (its addon folder or a managed extra path)" % [n, path, p])
+				continue
+			if claimed_autoloads.has(n):
+				var c: Array = claimed_autoloads[n]
+				conflicts.append("autoload %s: declared by %s (%s) and by %s (%s). Remove one of them, or set \"autoloads\": {} on one entry in addonkit.cfg if you register it yourself." % [n, c[0], c[1], p, path])
+				continue
+			claimed_autoloads[n] = [p, path]
+			var cur = project.get(n)
+			var want_value := "*" + path
+			if lock_autoload.has(n):
+				var lo: Array = lock_autoload[n]
+				if lo[0] == p:
+					if cur != null and cur != "*" + lo[1] and cur != want_value:
+						warnings.append("autoload %s: changed by hand; reset to %s." % [n, path])
+				elif packages.has(lo[0]):
+					if not packages[lo[0]].get("autoloads", {}).has(n):
+						conflicts.append("autoload %s: declared by %s (%s) and by %s (%s). Remove one of them, or set \"autoloads\": {} on one entry in addonkit.cfg if you register it yourself." % [n, lo[0], lo[1], p, path])
+						continue
+					# Still declared by the staying owner: reported when it is reached.
+				# else: previous owner leaves the target; take over.
+			elif cur != null and cur != want_value:
+				conflicts.append("autoload %s: already in project.godot as %s (user). Remove it from Project Settings > Autoload, or set \"autoloads\": {} on %s in addonkit.cfg." % [n, cur, p])
+				continue
+			accepted[p][n] = true
+			owned[p].autoloads[n] = path
+
+		var ep: Array = extra.keys()
+		ep.sort()
+		for rel_v in ep:
+			var rel := str(rel_v)
+			var mode := str(extra[rel_v])
+			var clash := false
+			for c in claimed_paths:
+				if c.owner != p and _overlap(c.rel, rel) and (mode == "managed" or c.mode == "managed"):
+					conflicts.append("path %s: declared by %s and by %s." % [rel, c.owner, p])
+					clash = true
+					break
+			if clash:
+				continue
+			claimed_paths.append({"rel": rel, "owner": p, "mode": mode})
+			if mode == "seed":
+				if exists.is_valid() and exists.call(rel):
+					continue
+				paths_seed.append({"owner": p, "rel": rel})
+				continue
+			var own := false
+			var bad := false
+			for q in lock:
+				var qf: Array = lock[q].get("files", [])
+				for f in qf:
+					if not _overlap(str(f), rel):
+						continue
+					if q == p:
+						own = true
+					elif packages.has(q):
+						if not _declares_overlap(packages[q], rel):
+							conflicts.append("path %s: declared by %s and by %s." % [rel, q, p])
+							bad = true
+					else:
+						own = true
+			if bad:
+				continue
+			if not own and exists.is_valid() and exists.call(rel):
+				if not adopt:
+					conflicts.append("path %s: already exists and is not managed by addonkit. Move it away, or re-run `add %s` with --adopt." % [rel, p])
+					continue
+			paths_swap.append({"owner": p, "rel": rel})
+			files_of[p].append(rel)
+
+	var want := []
+	var set := {}
+	for p in order:
+		if not packages.has(p):
+			continue
+		for n in packages[p].get("autoloads", {}):
+			if accepted[p].has(n):
+				want.append({"name": n, "path": str(packages[p].autoloads[n])})
+				set[n] = str(packages[p].autoloads[n])
+
+	var remove := PackedStringArray()
+	for n in owned_before:
+		if set.has(n):
+			continue
+		if not project.has(n):
+			continue
+		if project[n] == "*" + lock_autoload[n][1]:
+			remove.append(n)
+		else:
+			warnings.append("autoload %s: changed by hand; left as it is." % n)
+
+	var new_managed := {}
+	for s in paths_swap:
+		new_managed[s.rel] = true
+	var paths_remove := []
+	for q in lock:
+		for f in lock[q].get("files", []):
+			if not new_managed.has(str(f)):
+				paths_remove.append({"owner": str(q), "rel": str(f)})
+
+	return {
+		"ok": conflicts.is_empty(),
+		"conflicts": conflicts,
+		"warnings": warnings,
+		"want": want,
+		"owned_before": owned_before,
+		"set": set,
+		"remove": remove,
+		"paths_swap": paths_swap,
+		"paths_seed": paths_seed,
+		"paths_remove": paths_remove,
+		"owned": owned,
+	}
+
+
+## Equal, or one is a prefix of the other followed by "/".
+static func _overlap(a: String, b: String) -> bool:
+	return a == b or a.begins_with(b + "/") or b.begins_with(a + "/")
+
+
+static func _declares_overlap(pk: Dictionary, rel: String) -> bool:
+	var extra: Dictionary = pk.get("extra_paths", {})
+	for r in extra:
+		if extra[r] == "managed" and _overlap(str(r), rel):
+			return true
+	return false
+
+
 static func _fail(out: Dictionary, name: String, msg: String) -> Dictionary:
 	out.ok = false
 	out.error = "%s: %s" % [name, msg]

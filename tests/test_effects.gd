@@ -69,3 +69,221 @@ func test_owns_path_rejects_dot_segments() -> void:
 	check(not Effects.owns_path("p", [], "res://addons/p/../../x.gd"), "dotdot")
 	check(not Effects.owns_path("p", ["a"], "res://a/../b"), "dotdot managed")
 	check(not Effects.owns_path("p", [], "res://addons/p//x.gd"), "empty segment")
+
+
+# ---- plan ----
+
+const GGS_GM := "res://addons/ggs/core/global_manager/global_manager.tscn"
+
+
+func _pkg(autoloads := {}, extra := {}, adopt := false) -> Dictionary:
+	return {"autoloads": autoloads, "extra_paths": extra, "adopt": adopt}
+
+
+func _input(packages: Dictionary, lock := {}, project := [], existing := [], order := []) -> Dictionary:
+	var ex: Array = existing
+	return {
+		"packages": packages,
+		"order": order if not order.is_empty() else packages.keys(),
+		"lock": lock,
+		"project": project,
+		"exists": func(rel: String) -> bool: return rel in ex,
+	}
+
+
+func _conflicts(r: Dictionary) -> String:
+	return "\n".join(r.conflicts)
+
+
+func test_plan_add_new() -> void:
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"})}))
+	check(r.ok, "ok")
+	check_eq(r.want, [{"name": "A", "path": "res://addons/a/a.gd"}], "want")
+	check_eq(r.set, {"A": "res://addons/a/a.gd"}, "set")
+	check_eq(r.owned.a.autoloads, {"A": "res://addons/a/a.gd"}, "owned")
+	check_eq(r.owned_before.size(), 0, "none before")
+
+
+func test_plan_keep_idempotent() -> void:
+	var lock := {"a": {"autoloads": {"A": "res://addons/a/a.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"})}, lock, [["A", "*res://addons/a/a.gd"]]))
+	check(r.ok, "ok")
+	check_eq(r.warnings.size(), 0, "no warnings")
+	check_eq(r.remove.size(), 0, "no remove")
+	check_eq(r.set, {"A": "res://addons/a/a.gd"}, "set")
+
+
+func test_plan_update_moved_path() -> void:
+	var lock := {"a": {"autoloads": {"A": "res://addons/a/old.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/new.gd"})}, lock, [["A", "*res://addons/a/old.gd"]]))
+	check(r.ok, "ok")
+	check_eq(r.warnings.size(), 0, "silent")
+	check_eq(r.set, {"A": "res://addons/a/new.gd"}, "moved")
+
+
+func test_plan_hand_changed_declared_is_reset() -> void:
+	var lock := {"a": {"autoloads": {"A": "res://addons/a/a.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"})}, lock, [["A", "res://other.gd"]]))
+	check(r.ok, "ok")
+	check_eq(r.set, {"A": "res://addons/a/a.gd"}, "reset")
+	check_eq(r.warnings, PackedStringArray(["autoload A: changed by hand; reset to res://addons/a/a.gd."]), "warning")
+
+
+func test_plan_missing_line_readded() -> void:
+	var lock := {"a": {"autoloads": {"A": "res://addons/a/a.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"})}, lock, []))
+	check(r.ok, "ok")
+	check_eq(r.warnings.size(), 0, "silent")
+	check_eq(r.set, {"A": "res://addons/a/a.gd"}, "re-added")
+
+
+func test_plan_conflict_two_packages() -> void:
+	var r := Effects.plan(_input({
+		"savekit": _pkg({"SaveManager": "res://addons/savekit/save_manager.gd"}),
+		"savestate": _pkg({"SaveManager": "res://addons/savestate/manager.gd"}),
+	}))
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts.size(), 1, "one line")
+	check_eq(r.conflicts[0], "autoload SaveManager: declared by savekit (res://addons/savekit/save_manager.gd) and by savestate (res://addons/savestate/manager.gd). Remove one of them, or set \"autoloads\": {} on one entry in addonkit.cfg if you register it yourself.", "copy")
+
+
+func test_plan_conflict_other_owner_stays() -> void:
+	var lock := {"a": {"autoloads": {"X": "res://addons/a/x.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg(), "b": _pkg({"X": "res://addons/b/x.gd"})}, lock, [["X", "*res://addons/a/x.gd"]]))
+	check(not r.ok, "not ok")
+	check(_conflicts(r).contains("autoload X: declared by a (res://addons/a/x.gd) and by b (res://addons/b/x.gd)"), _conflicts(r))
+
+
+func test_plan_takeover_leaving_owner() -> void:
+	var lock := {"a": {"autoloads": {"X": "res://addons/a/x.gd"}}}
+	var r := Effects.plan(_input({"b": _pkg({"X": "res://addons/b/x.gd"})}, lock, [["X", "*res://addons/a/x.gd"]]))
+	check(r.ok, _conflicts(r))
+	check_eq(r.set, {"X": "res://addons/b/x.gd"}, "taken over")
+	check_eq(r.remove.size(), 0, "not removed")
+	check_eq(r.owned.b.autoloads, {"X": "res://addons/b/x.gd"}, "owned by b")
+	check_eq(r.owned_before, PackedStringArray(["X"]), "owned before")
+
+
+func test_plan_adopt_identical_unowned() -> void:
+	var r := Effects.plan(_input({"ggs": _pkg({"GGS": GGS_GM})}, {"ggs": {}}, [["GGS", "*" + GGS_GM]]))
+	check(r.ok, _conflicts(r))
+	check(r.owned.ggs.autoloads.has("GGS"), "adopted")
+	check_eq(r.conflicts.size(), 0, "no conflicts")
+
+
+func test_plan_conflict_user_entry() -> void:
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"})}, {}, [["A", "*res://mine.gd"]]))
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts[0], "autoload A: already in project.godot as *res://mine.gd (user). Remove it from Project Settings > Autoload, or set \"autoloads\": {} on a in addonkit.cfg.", "copy")
+	var r2 := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"})}, {}, [["A", "res://addons/a/a.gd"]]))
+	check(not r2.ok, "no star is not identical")
+
+
+func test_plan_remove_dropped_owned() -> void:
+	var lock := {"a": {"autoloads": {"A": "res://addons/a/a.gd"}}, "b": {"autoloads": {"B": "res://addons/b/b.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg()}, lock, [["A", "*res://addons/a/a.gd"], ["B", "*res://addons/b/b.gd"]]))
+	check(r.ok, "ok")
+	check_eq(r.remove, PackedStringArray(["A", "B"]), "both removed")
+	check_eq(r.set, {}, "nothing set")
+
+
+func test_plan_hand_changed_left_with_warning() -> void:
+	var lock := {"a": {"autoloads": {"A": "res://addons/a/a.gd"}}}
+	var r := Effects.plan(_input({"a": _pkg()}, lock, [["A", "*res://mine.gd"]]))
+	check(r.ok, "ok")
+	check_eq(r.remove.size(), 0, "left")
+	check_eq(r.warnings, PackedStringArray(["autoload A: changed by hand; left as it is."]), "warning")
+
+
+func test_plan_order_deps_first() -> void:
+	var r := Effects.plan(_input({
+		"a": _pkg({"A1": "res://addons/a/1.gd", "A2": "res://addons/a/2.gd"}),
+		"b": _pkg({"B": "res://addons/b/b.gd"}),
+	}, {}, [], [], ["b", "a"]))
+	check(r.ok, "ok")
+	var names := []
+	for w in r.want:
+		names.append(w.name)
+	check_eq(names, ["B", "A1", "A2"], "order")
+
+
+func test_plan_path_outside_package() -> void:
+	var r := Effects.plan(_input({"p": _pkg({"A": "res://ggs/seed/a.gd"}, {"ggs/seed": "seed"})}))
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts[0], "autoload A: res://ggs/seed/a.gd is not inside p's files (its addon folder or a managed extra path)", "copy")
+	var r2 := Effects.plan(_input({"p": _pkg({"A": "res://ggs/m/a.gd"}, {"ggs/m": "managed"})}))
+	check(r2.ok, "managed ok")
+
+
+func test_plan_path_create() -> void:
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs/c": "managed"})}))
+	check(r.ok, "ok")
+	check_eq(r.paths_swap, [{"owner": "p", "rel": "ggs/c"}], "swap")
+	check_eq(r.owned.p.files, ["ggs/c"], "files")
+
+
+func test_plan_path_replace_owned() -> void:
+	var lock := {"p": {"files": ["ggs/c"]}}
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs/c": "managed"})}, lock, [], ["ggs/c"]))
+	check(r.ok, _conflicts(r))
+	check_eq(r.paths_swap, [{"owner": "p", "rel": "ggs/c"}], "swap")
+	check_eq(r.paths_remove.size(), 0, "no remove")
+
+
+func test_plan_path_overlap_two_packages() -> void:
+	var r := Effects.plan(_input({"a": _pkg({}, {"ggs": "managed"}), "b": _pkg({}, {"ggs/scripts": "managed"})}))
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts.size(), 1, "one")
+	check_eq(r.conflicts[0], "path ggs/scripts: declared by a and by b.", "copy")
+	var r2 := Effects.plan(_input({"a": _pkg({}, {"ggsx": "managed"}), "b": _pkg({}, {"ggs": "managed"})}))
+	check(r2.ok, "sibling prefix is not overlap")
+
+
+func test_plan_path_overlap_other_owner_stays() -> void:
+	var lock := {"a": {"files": ["ggs"]}}
+	var r := Effects.plan(_input({"a": _pkg(), "b": _pkg({}, {"ggs/scripts": "managed"})}, lock, [], ["ggs"]))
+	check(not r.ok, "not ok")
+	check(_conflicts(r).contains("path ggs/scripts: declared by a and by b."), _conflicts(r))
+
+
+func test_plan_path_takeover_leaving_owner() -> void:
+	var lock := {"a": {"files": ["ggs/c"]}}
+	var r := Effects.plan(_input({"b": _pkg({}, {"ggs/c": "managed"})}, lock, [], ["ggs/c"]))
+	check(r.ok, _conflicts(r))
+	check_eq(r.paths_swap, [{"owner": "b", "rel": "ggs/c"}], "swap")
+	check_eq(r.paths_remove.size(), 0, "taken over, not removed")
+
+
+func test_plan_path_unowned_conflict() -> void:
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs/c": "managed"})}, {}, [], ["ggs/c"]))
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts[0], "path ggs/c: already exists and is not managed by addonkit. Move it away, or re-run `add p` with --adopt.", "copy")
+
+
+func test_plan_path_unowned_adopt() -> void:
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs/c": "managed"}, true)}, {}, [], ["ggs/c"]))
+	check(r.ok, _conflicts(r))
+	check_eq(r.paths_swap, [{"owner": "p", "rel": "ggs/c"}], "swap")
+	check_eq(r.owned.p.files, ["ggs/c"], "owned")
+
+
+func test_plan_seed_exists_skipped() -> void:
+	var r := Effects.plan(_input({"p": _pkg({}, {"s/a": "seed", "s/b": "seed"})}, {}, [], ["s/a"]))
+	check(r.ok, "ok")
+	check_eq(r.paths_seed, [{"owner": "p", "rel": "s/b"}], "only absent seeded")
+	check_eq(r.owned.p.files, [], "seeds not owned")
+
+
+func test_plan_seed_overlaps_managed_conflict() -> void:
+	var r := Effects.plan(_input({"a": _pkg({}, {"ggs": "managed"}), "b": _pkg({}, {"ggs/s": "seed"})}))
+	check(not r.ok, "not ok")
+	check(_conflicts(r).contains("path ggs/s: declared by"), _conflicts(r))
+	var r2 := Effects.plan(_input({"a": _pkg({}, {"ggs/s": "seed"}), "b": _pkg({}, {"ggs": "managed"})}))
+	check(not r2.ok, "order independent")
+
+
+func test_plan_remove_leaving_package_paths() -> void:
+	var lock := {"a": {"files": ["x/one", "x/two"]}, "c": {"files": ["y"]}}
+	var r := Effects.plan(_input({"a": _pkg({}, {"x/one": "managed"})}, lock))
+	check(r.ok, "ok")
+	check_eq(r.paths_remove, [{"owner": "a", "rel": "x/two"}, {"owner": "c", "rel": "y"}], "removed")
