@@ -52,6 +52,7 @@ ggs={
 
 - `autoloads` maps a name to a script or scene (`.gd`, `.tscn`, `.scn`) inside the addon. addonkit writes it to `[autoload]` in `project.godot` as a singleton and removes it with the addon. A name already registered for something else, or claimed by another addon, is rejected before anything changes.
 - `extra_paths` maps a path relative to the archive root (a file or folder, also its destination under `res://`) to a mode. `managed` belongs to the addon: replaced on every install and update, removed with it. `seed` is a template: copied only when it does not exist yet, then it is yours and addonkit never overwrites or removes it. Paths under `addons/`, `.godot/` and the like, and `..` or absolute paths, are rejected.
+- A `managed` path whose destination already exists and that addonkit does not manage yet is rejected, so nothing of yours is overwritten. This is likely when you copied `ggs/` into your project by hand before using addonkit: move it away, or take it over with `add <name> <source> --adopt` (its contents are then replaced by the addon's).
 - Priority: consumer (`addonkit.cfg`) over author (`plugin.cfg`), per key. If you set `autoloads` or `extra_paths` for an addon, the author's value for that key is ignored completely; `{}` turns it off.
 - These keys are only read on entries of your own `addonkit.cfg`, not on transitive dependencies. List a transitive dependency in your manifest to set them.
 - Detection: when an addon seems to register an autoload (`add_autoload_singleton` in its plugin script) or uses top-level folders it does not declare, and nothing is declared, the result prints a ready-to-paste `addonkit.cfg` value. Detected items are only suggestions; addonkit never applies them.
@@ -87,6 +88,8 @@ Enable addonkit under Project Settings > Plugins and an **Addons** dock appears 
 | Why? | Show, as a tree, what requires the selected addon. |
 
 Messages and errors go to the log at the bottom of the dock. While a command runs every button is disabled. After each change the editor rescans the filesystem, and the plugins of newly added addons are enabled through the editor.
+
+Declared autoloads are applied through the editor too (not by editing `project.godot` behind its back), in the same order as the CLI, and the log shows each change as `autoload added <name> (<addon>)` or `autoload removed <name> (<addon>)`. Enabling or disabling a plugin runs its code, which may register or remove autoloads of its own; afterwards the dock puts the planned autoloads back and logs each correction (for example `ggs registered autoload GGS on enable; restored ggs.`).
 
 **Restart bar.** When an update replaces the files of a plugin that is enabled, the running plugin still has the old code loaded. The dock then shows "Restart the editor to load the new version of: ..." with a **Restart editor** button, which saves and restarts the editor. addonkit never restarts the editor on its own.
 
