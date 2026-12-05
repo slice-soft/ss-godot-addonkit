@@ -52,8 +52,8 @@ Official sources used:
    - Optional: featured image, YouTube or PeerTube video.
    - If screenshots live in the repo, put them in their own folder with an empty `.gdignore` and keep that folder out of the zip.
 5. **Versions** tab: upload `addonkit-v<version>.zip` from the GitHub Release. For each version enter:
-   - Version name, for example `0.1.0`.
-   - Changelog: paste the release notes for that version from `CHANGELOG.md`.
+   - Version name: `v<version>`, for example `v0.2.0` (the store versions so far use the `v` prefix; keep it consistent).
+   - Changelog: paste the release notes for that version from `CHANGELOG.md`. If that section is a single line, expand it into user-facing bullets (what changed for the person installing addons) before pasting.
    - Minimum Godot version: **Godot 4.3** (dropdown). Maximum: **None**.
    - **Stable** checkbox: tick it for stable releases. Versions without it show a warning before download (usable for release candidates later).
    - Additional information: free text, 200 characters max.
@@ -69,7 +69,7 @@ Only stable releases (not release candidates) go to the store.
 1. Merging the stable release-please PR on `main` creates the release `addonkit-v<version>`. The release workflow attaches `addonkit-v<version>-asset-store.zip` and opens an issue "Publish addonkit <version> on the Godot Asset Store" with this checklist and the changelog.
 2. Download the `-asset-store.zip` asset; optionally check it opens in a clean Godot 4.3 project.
 3. Store, asset management page, **Versions** tab: upload the zip, set the version name, paste the changelog from the issue, set the minimum Godot version (4.3). Close the issue.
-4. **[UNVERIFIED]** The docs do not say whether a new version is reviewed again or published immediately. Check on the first update and record the answer here.
+4. **Updates are reviewed again** (verified with v0.2.0 on 2026-12-05): after upload the version shows **Pending Approval** while the previous version stays **Published** and keeps being served. Nothing else to do; the new version goes live once approved. Close the issue after uploading, not after approval.
 5. The store has no upload API today (its public API v1 is read-only). When one exists, only ss-pipeline's `publish-godot-asset-store.yml` changes (an upload mode instead of the manual issue); this repo's `release.yml` stays the same.
 
 ## Classic Asset Library (fallback only)
