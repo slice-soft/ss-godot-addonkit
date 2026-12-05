@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.1.0...addonkit-v0.2.0-rc.1) (2026-12-05)
+
+
+### Features
+
+* declared autoloads and extra paths ([#19](https://github.com/slice-soft/ss-godot-addonkit/issues/19)) ([#23](https://github.com/slice-soft/ss-godot-addonkit/issues/23)) ([7a9b9f5](https://github.com/slice-soft/ss-godot-addonkit/commit/7a9b9f5671fd23c313ab39138efa00189af2da34))
+
 ## 0.1.0-rc.1 (2026-11-30)
 
 

@@ -396,11 +396,11 @@ func test_phase2_failure_names_swapped_and_command() -> void:
 	_restore_enabled()
 	check(not r.ok, "fails")
 	check(r.error.contains("event-bus"), "names the failing addon: " + r.error)
-	check(r.error.contains("Kept from this run: dialogue 1.1.0."), "names the swapped addon: " + r.error)
+	check(r.error.contains("Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were."), "says everything was rolled back: " + r.error)
 	check(r.error.count("swapped") <= 1, "no repeated 'swapped': " + r.error)
 	check(r.error.contains("re-run `update`"), "names the command")
 	check_eq(_text(w.root + "/addonkit.lock"), lock, "lock unchanged")
-	check_eq(_installed(w, "dialogue"), "1.1.0", "dialogue swapped")
+	check_eq(_installed(w, "dialogue"), "1.0.0", "dialogue restored")
 	check_eq(_installed(w, "event-bus"), "0.1.0", "event-bus intact")
 
 
@@ -546,7 +546,7 @@ func test_phase2_failure_removes_addons_new_to_lock() -> void:
 	var r: Dictionary = await _install(w)
 	check(not r.ok, "fails")
 	check(r.error.contains("event-bus"), "names the failing addon: " + r.error)
-	check(r.error.contains("Removed again (new in this run): dialogue 1.0.0."), "names the rolled back addon: " + r.error)
+	check(r.error.contains("Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were."), "says everything was rolled back: " + r.error)
 	check(r.error.contains("re-run `install`"), "names the command: " + r.error)
 	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")), "new dialogue folder removed")
 	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock written")
@@ -570,8 +570,8 @@ func test_phase2_failure_keeps_adopted_folder() -> void:
 	var r: Dictionary = await w.ak.add("dialogue", SRC, "^1.0.0", true)
 	_restore_enabled()
 	check(not r.ok, "fails")
-	check(r.error.contains("Kept from this run: dialogue 1.0.0."), "adopted addon is kept, not deleted: " + r.error)
-	check_eq(_installed(w, "dialogue"), "1.0.0", "adopted folder holds the new files")
+	check(r.error.contains("Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were."), "says everything was rolled back: " + r.error)
+	check(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.root + "/addons/dialogue")) and _installed(w, "dialogue") == "<none>", "adopted folder restored as it was")
 
 
 func test_invalid_dependency_name_from_upstream() -> void:

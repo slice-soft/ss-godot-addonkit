@@ -87,6 +87,7 @@ func _entry(v: String, src: String, req: Array) -> Dictionary:
 		"version": v, "source": src, "tag": "v" + v,
 		"url": "https://example.com/" + v + ".zip", "sha256": "abc" + v,
 		"path": "addons/x", "requested_by": req,
+		"autoloads": {}, "files": [], "declared": {},
 	}
 
 
@@ -184,3 +185,104 @@ func test_lock_empty_values_rejected() -> void:
 	var ok := ConfigIO.read_lock(p)
 	check(ok.ok, "empty path (archive root) still allowed: " + ok.error)
 	check_eq(ok.entries.a.path, "", "path kept empty")
+
+
+const EFFECT_MANIFEST := """[dependencies]
+savekit={"source": "github:x/savekit", "autoloads": {"SaveManager": "res://addons/savekit/m.gd"}, "extra_paths": {"ggs/x": "seed"}}
+plain={"source": "github:x/plain"}
+"""
+
+
+func test_manifest_effect_keys() -> void:
+	var r := ConfigIO.read_deps_from_text(EFFECT_MANIFEST)
+	check(r.ok, "ok: " + r.error)
+	check_eq(r.deps.savekit.autoloads, {"SaveManager": "res://addons/savekit/m.gd"}, "autoloads")
+	check_eq(r.deps.savekit.extra_paths, {"ggs/x": "seed"}, "extra_paths")
+	check(not r.deps.plain.has("autoloads"), "plain has no autoloads")
+	check(not r.deps.plain.has("extra_paths"), "plain has no extra_paths")
+
+
+func test_manifest_effect_key_types() -> void:
+	for k in ["autoloads", "extra_paths"]:
+		var r := ConfigIO.read_deps_from_text('[dependencies]\nsavekit={"source": "github:x/savekit", "%s": "x"}\n' % k)
+		check(not r.ok, "%s string rejected" % k)
+		check(r.error.contains('"%s" must be a dictionary' % k), "error: " + r.error)
+
+
+func test_manifest_empty_autoloads_kept() -> void:
+	var r := ConfigIO.read_deps_from_text('[dependencies]\nsavekit={"source": "github:x/savekit", "autoloads": {}}\n')
+	check(r.ok, "ok")
+	check(r.deps.savekit.has("autoloads"), "present")
+	check_eq(r.deps.savekit.autoloads, {}, "empty")
+
+
+func test_write_manifest_entry_keeps_effects() -> void:
+	var p := tmp_dir("cfg_effects") + "/addonkit.cfg"
+	var spec := {"source": "github:x/savekit", "autoloads": {"A": "res://addons/a/a.gd"}, "extra_paths": {"ggs/x": "managed"}}
+	check_eq(ConfigIO.write_manifest_entry(p, "savekit", spec), OK, "written")
+	var r := ConfigIO.read_deps(p)
+	check(r.ok, "ok: " + r.error)
+	check_eq(r.deps.savekit.autoloads, spec.autoloads, "autoloads kept")
+	check_eq(r.deps.savekit.extra_paths, spec.extra_paths, "extra_paths kept")
+
+
+func test_lock_effect_keys_roundtrip() -> void:
+	var p := tmp_dir("lock_effects") + "/addonkit.lock"
+	var e := {"version": "1.0.0", "source": "github:o/r", "tag": "v1.0.0", "url": "https://x/y.zip", "sha256": "abc", "path": "",
+		"requested_by": ["<root>"],
+		"autoloads": {"GGS": "res://addons/ggs/core/global_manager/global_manager.tscn"},
+		"files": ["ggs/components"],
+		"declared": {"autoloads": {"GGS": "core/global_manager/global_manager.tscn"}}}
+	check_eq(ConfigIO.write_lock(p, {"ggs": e}), OK, "written")
+	var r := ConfigIO.read_lock(p)
+	check(r.ok, "ok: " + r.error)
+	check_eq(r.entries.ggs.autoloads, e.autoloads, "autoloads")
+	check_eq(r.entries.ggs.files, e.files, "files")
+	check_eq(r.entries.ggs.declared, e.declared, "declared")
+
+
+func test_lock_without_effect_keys() -> void:
+	var p := tmp_dir("lock_noeffects") + "/addonkit.lock"
+	_write(p, '[a]\nversion="1.0.0"\nsource="github:o/r"\ntag="v1.0.0"\nurl="https://x/y.zip"\nsha256="abc"\npath=""\nrequested_by=["<root>"]\n')
+	var r := ConfigIO.read_lock(p)
+	check(r.ok, "ok: " + r.error)
+	check_eq(r.entries.a.autoloads, {}, "autoloads default")
+	check_eq(r.entries.a.files, [], "files default")
+	check_eq(r.entries.a.declared, {}, "declared default")
+	check_eq(ConfigIO.write_lock(p, r.entries), OK, "rewritten")
+	var text := _read(p)
+	check(not text.contains("autoloads="), "no autoloads line")
+	check(not text.contains("files="), "no files line")
+	check(not text.contains("declared="), "no declared line")
+
+
+const LOCK_HEAD := '[a]\nversion="1.0.0"\nsource="github:o/r"\ntag="v1.0.0"\nurl="https://x/y.zip"\nsha256="abc"\npath=""\nrequested_by=["<root>"]\n'
+
+
+func test_lock_bad_files_rejected() -> void:
+	var p := tmp_dir("lock_badfiles") + "/addonkit.lock"
+	for bad in ["../x", "addons", "", ".git", "/etc", "a/../b", "res://x"]:
+		_write(p, LOCK_HEAD + "files=[%s]\n" % JSON.stringify(bad))
+		var r := ConfigIO.read_lock(p)
+		check(not r.ok, "files %s rejected" % JSON.stringify(bad))
+		check(r.error.contains("'files'") and r.error.contains("[a]"), "names the key and section: " + r.error)
+	_write(p, LOCK_HEAD + 'files=["ggs/components", "ggs/x.tres"]\n')
+	check(ConfigIO.read_lock(p).ok, "safe files accepted")
+
+
+func test_lock_bad_autoloads_rejected() -> void:
+	var p := tmp_dir("lock_badauto") + "/addonkit.lock"
+	var bads := [
+		'{"1bad": "res://addons/a/a.gd"}',
+		'{"A": "addons/a/a.gd"}',
+		'{"A": "res://addons/a/../../x.gd"}',
+		'{"A": "res://addons//a.gd"}',
+		'{"A": 3}',
+	]
+	for bad in bads:
+		_write(p, LOCK_HEAD + "autoloads=%s\n" % bad)
+		var r := ConfigIO.read_lock(p)
+		check(not r.ok, "autoloads %s rejected" % bad)
+		check(r.error.contains("'autoloads'") and r.error.contains("[a]"), "names the key and section: " + r.error)
+	_write(p, LOCK_HEAD + 'autoloads={"SaveManager": "res://addons/a/m.gd"}\n')
+	check(ConfigIO.read_lock(p).ok, "valid autoload accepted")

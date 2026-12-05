@@ -5,11 +5,16 @@ extends RefCounted
 ## Bridge contract (duck-typed; dock/editor_bridge.gd in the editor, a fake in
 ## tests): get_token() -> String, set_token(token), get_include_rc() -> bool,
 ## set_include_rc(on), scan() (awaitable),
-## is_plugin_enabled(name), set_plugin_enabled(name, on), restart_editor().
+## is_plugin_enabled(name), set_plugin_enabled(name, on), restart_editor(),
+## get_autoloads() -> {name: value}, add_autoload(name, path),
+## remove_autoload(name), set_autoload_raw(name, value).
 ##
-## The kit runs with manage_plugins = false: plugins are enabled and disabled
-## only through the bridge, from the result's enable list and the before_remove
-## hook (which disables each enabled plugin before its folder is deleted).
+## The kit runs with manage_plugins = false and manage_autoloads = false:
+## plugins are enabled and disabled, and autoloads applied, only through the
+## bridge, from the result's enable list, its autoloads_plan and the
+## before_remove hook (which disables each enabled plugin before its folder is
+## deleted). Plugin code runs on every enable/disable and may change autoloads;
+## after each one the planned state wins (_restore_autoloads).
 
 signal busy_changed(busy: bool)
 signal log_line(text: String, is_error: bool)
@@ -17,6 +22,7 @@ signal rows_changed(rows: Array)
 signal restart_suggested(names: PackedStringArray)
 
 const Semver = preload("res://addons/addonkit/core/semver.gd")
+const Installer = preload("res://addons/addonkit/core/installer.gd")
 
 const SELF_NAME := "addonkit"
 const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check for addonkit updates\" in the dock footer."
@@ -37,6 +43,12 @@ var _make_kit: Callable
 var _make_self_updater: Callable
 ## Set by the before_remove hook when it disabled a plugin during this run.
 var _disabled_any := false
+## The plugins disabled by the before_remove hook in this run, in order.
+var _disabled: PackedStringArray = PackedStringArray()
+## The autoloads before the kit ran, and the plan to keep over plugin code
+## (empty until the kit returns).
+var _snapshot: Dictionary = {}
+var _plan: Dictionary = {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}
 
 
 ## make_kit.call(token: String) returns a facade (core/addonkit.gd) instance;
@@ -127,6 +139,9 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 	busy = true
 	busy_changed.emit(true)
 	_disabled_any = false
+	_disabled = PackedStringArray()
+	_plan = {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}
+	_snapshot = _bridge.get_autoloads() if cmd in CHANGING else {}
 	var r: Dictionary
 	match cmd:
 		"install":
@@ -145,12 +160,18 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 		log_line.emit(str(m), false)
 	if not r.get("ok", false):
 		log_line.emit(str(r.get("error", "")), true)
-		if _disabled_any:
-			log_line.emit(DISABLED_WARNING, true)
 	if cmd in CHANGING:
 		await _bridge.scan()
+		if r.get("ok", false):
+			_plan = r.get("autoloads_plan", _plan)
+			_apply_plan()
+		elif _disabled_any:
+			_reenable_disabled(kit)
 		for n in r.get("enable", PackedStringArray()):
 			_bridge.set_plugin_enabled(n, true)
+			_restore_autoloads("enable", n)
+		# A restore after plugin code appends; put the plan's order back.
+		_order_autoloads()
 		var stale := PackedStringArray()
 		for n in r.get("updated", PackedStringArray()):
 			if _bridge.is_plugin_enabled(n):
@@ -242,6 +263,7 @@ static func _self_result(error: String) -> Dictionary:
 func _new_kit():
 	var kit = _make_kit.call(_token())
 	kit.manage_plugins = false
+	kit.manage_autoloads = false
 	kit.before_remove = _disable_enabled
 	return kit
 
@@ -251,6 +273,138 @@ func _disable_enabled(names: PackedStringArray) -> void:
 		if _bridge.is_plugin_enabled(n):
 			_bridge.set_plugin_enabled(n, false)
 			_disabled_any = true
+			_disabled.append(n)
+			_restore_autoloads("disable", n, names)
+
+
+## After a failed run (the core rolled the folders back): enables again exactly
+## the plugins this run disabled. Warns when one cannot be (no plugin.cfg).
+func _reenable_disabled(kit) -> void:
+	var stuck := false
+	for n in _disabled:
+		if Installer.has_plugin_cfg(str(kit.addons_root), n):
+			_bridge.set_plugin_enabled(n, true)
+			_restore_autoloads("enable", n)
+			log_line.emit("Enabled %s again." % n, false)
+		else:
+			stuck = true
+	if stuck:
+		log_line.emit(DISABLED_WARNING, true)
+
+
+## Applies the plan through the bridge: removals first, then additions in the
+## plan's order, then the order of the planned names (_order_autoloads). Logs
+## each change with the CLI's wording.
+func _apply_plan() -> void:
+	var cur: Dictionary = _bridge.get_autoloads()
+	var owners: Dictionary = _plan.get("owners", {})
+	for n in _plan.get("remove", PackedStringArray()):
+		if cur.has(n):
+			_bridge.remove_autoload(n)
+			log_line.emit("autoload removed %s (%s)" % [n, owners.get(n, "?")], false)
+	for w in _planned():
+		if str(cur.get(w.name, "")) != "*" + str(w.path):
+			_bridge.add_autoload(w.name, str(w.path))
+			log_line.emit("autoload added %s (%s)" % [w.name, owners.get(w.name, "?")], false)
+	_order_autoloads()
+
+
+## The planned autoloads [{name, path}] in their final order: the plan's
+## `want`, or its `set` when a result carries no `want`.
+func _planned() -> Array:
+	if _plan.has("want"):
+		return _plan.want
+	var out: Array = []
+	for n in _plan.get("set", {}):
+		out.append({"name": n, "path": str(_plan.set[n])})
+	return out
+
+
+## Makes the planned names that are registered appear in the plan's order:
+## from the first one out of place on, each is removed and added again
+## (adding appends), so the relative order matches `want`. Other names stay.
+func _order_autoloads() -> void:
+	var want: Array = []
+	var planned := {}
+	for w in _planned():
+		want.append(str(w.name))
+		planned[str(w.name)] = str(w.path)
+	var cur: Dictionary = _bridge.get_autoloads()
+	var have: Array = []
+	for n in cur:
+		if planned.has(n):
+			have.append(n)
+	var expected: Array = []
+	for n in want:
+		if cur.has(n):
+			expected.append(n)
+	var first := -1
+	for i in expected.size():
+		if have[i] != expected[i]:
+			first = i
+			break
+	if first < 0:
+		return
+	for i in range(first, expected.size()):
+		var n: String = expected[i]
+		_bridge.remove_autoload(n)
+		_bridge.add_autoload(n, planned[n])
+
+
+## Puts the planned state back after plugin code ran on `phase` ("enable" or
+## "disable") of plugin `plugin`: plan names get their planned value, removed
+## names stay removed, other names the pre-run snapshot knew get that value
+## back; anything else is left alone. `doomed` (the before_remove hook only):
+## packages whose folders are about to be deleted; their own autoloads are not
+## restored, the plugin's cleanup wins for its own files. Each correction is logged.
+func _restore_autoloads(phase: String, plugin: String, doomed: PackedStringArray = PackedStringArray()) -> void:
+	var cur: Dictionary = _bridge.get_autoloads()
+	var names := {}
+	for n in _plan.get("set", {}):
+		names[n] = true
+	for n in _plan.get("remove", PackedStringArray()):
+		names[n] = true
+	for n in _snapshot:
+		names[n] = true
+	for n in names:
+		var had: bool = cur.has(n)
+		var now := str(cur.get(n, ""))
+		var owner := "the previous value"
+		if _plan.get("set", {}).has(n):
+			var path := str(_plan.set[n])
+			if now == "*" + path:
+				continue
+			_bridge.add_autoload(n, path)
+			var pkg := _package_of(path)
+			if pkg != "":
+				owner = pkg
+		elif _plan.get("remove", PackedStringArray()).has(n):
+			if not had:
+				continue
+			_bridge.remove_autoload(n)
+		else:
+			var want := str(_snapshot[n])
+			if _package_of(want.trim_prefix("*")) in doomed:
+				continue
+			if had and now == want:
+				continue
+			if want.begins_with("*"):
+				_bridge.add_autoload(n, want.substr(1))
+				var held := _package_of(want.substr(1))
+				if held != "":
+					owner = held
+			else:
+				_bridge.set_autoload_raw(n, want)
+		var verb := "removed" if not had else ("registered" if phase == "enable" else "changed")
+		log_line.emit("%s %s autoload %s on %s; restored %s." % [plugin, verb, n, phase, owner], false)
+
+
+## "savekit" for res://addons/savekit/x.gd, "" for any other path.
+static func _package_of(path: String) -> String:
+	var prefix := "res://addons/"
+	if not path.begins_with(prefix):
+		return ""
+	return path.substr(prefix.length()).get_slice("/", 0)
 
 
 ## Logs error and returns it as a failed result; nothing runs.

@@ -1,6 +1,6 @@
 # Publishing addonkit on the Godot Asset Store
 
-Checklist for the author. Researched 2026-11-30. Items marked **[UNVERIFIED]** could not be confirmed from official pages and must be checked in the store UI.
+Checklist for the author. Researched 2026-11-30 and used for the first submission the same day. Listing: https://store.godotengine.org/asset/slice-soft/addonkit/ (publisher **Slice Soft**). Items marked **[UNVERIFIED]** are still open.
 
 ## Context
 
@@ -16,6 +16,16 @@ Official sources used:
 - Help and beta limits: https://store.godotengine.org/help/
 - Classic flow: https://docs.godotengine.org/en/stable/community/asset_library/submitting_to_assetlib.html
 
+## Verified in the store UI (2026-11-30)
+
+- Thumbnail, featured image and every media image: **16:9**, min 1280x720, max **600 KB**, `.webp` recommended (1920x1080). The featured image falls back to the thumbnail.
+- Media takes several images; the video field accepts YouTube or PeerTube only.
+- Settings has a documentation URL (we use the README) and an "uses AI generated assets and/or code" checkbox with an explanation field.
+- Tags: enter one tag per entry; a comma-separated string becomes a single tag.
+- Pricing: free only during the beta; reviews can be disabled; optional donation text and URL.
+- After Submit the asset is *Pending* until a moderator reviews it; it can be reverted to draft.
+- The media used for 0.1.0 (1920x1080 webp) were generated from a real editor session.
+
 ## Store zip (handled by the release workflow)
 
 - **License:** MIT (`LICENSE` at the repo root, copyright Slice Soft). MIT lets anyone use, change and sell the code as long as the copyright notice and license text stay in every copy, which is the attribution requirement. Pick **MIT** on the listing.
@@ -23,7 +33,7 @@ Official sources used:
 
 ## Step by step (first publication)
 
-1. Create an account on https://store.godotengine.org and log in. **[UNVERIFIED]** Which login providers are offered, and whether email verification is required.
+1. Log in on https://store.godotengine.org (GitHub login works).
 2. Click **Upload Asset** (top right). Fill in:
    - Publisher: create a new publisher, for example name `Slice Soft`, URL slug `slice-soft`. The publisher is the public name and the slug is part of the URL.
    - Asset Name: `addonkit` (must be unique).
@@ -44,7 +54,9 @@ Official sources used:
 5. **Versions** tab: upload `addonkit-v<version>.zip` from the GitHub Release. For each version enter:
    - Version name, for example `0.1.0`.
    - Changelog: paste the release notes for that version from `CHANGELOG.md`.
-   - Minimum Godot version: **4.3**. Maximum: leave empty. **[UNVERIFIED]** whether the field is a free-text or a dropdown, and how 4.x patch values are handled.
+   - Minimum Godot version: **Godot 4.3** (dropdown). Maximum: **None**.
+   - **Stable** checkbox: tick it for stable releases. Versions without it show a warning before download (usable for release candidates later).
+   - Additional information: free text, 200 characters max.
    - Max size per version is 1 GB (addonkit is far below).
 6. **Pricing** tab: free. Optionally add a donation link. Decide whether to allow reviews (see open questions).
 7. **Overview** tab: press **Submit**. The asset enters the review queue and you are notified. If rejected, the reasons are shown and you can fix and resubmit. Most submissions are accepted.
