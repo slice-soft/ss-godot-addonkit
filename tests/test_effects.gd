@@ -149,7 +149,7 @@ func test_plan_conflict_two_packages() -> void:
 
 func test_plan_conflict_other_owner_stays() -> void:
 	var lock := {"a": {"autoloads": {"X": "res://addons/a/x.gd"}}}
-	var r := Effects.plan(_input({"a": _pkg(), "b": _pkg({"X": "res://addons/b/x.gd"})}, lock, [["X", "*res://addons/a/x.gd"]]))
+	var r := Effects.plan(_input({"a": _pkg({"X": "res://addons/a/x.gd"}), "b": _pkg({"X": "res://addons/b/x.gd"})}, lock, [["X", "*res://addons/a/x.gd"]]))
 	check(not r.ok, "not ok")
 	check(_conflicts(r).contains("autoload X: declared by a (res://addons/a/x.gd) and by b (res://addons/b/x.gd)"), _conflicts(r))
 
@@ -241,7 +241,7 @@ func test_plan_path_overlap_two_packages() -> void:
 
 func test_plan_path_overlap_other_owner_stays() -> void:
 	var lock := {"a": {"files": ["ggs"]}}
-	var r := Effects.plan(_input({"a": _pkg(), "b": _pkg({}, {"ggs/scripts": "managed"})}, lock, [], ["ggs"]))
+	var r := Effects.plan(_input({"a": _pkg({}, {"ggs": "managed"}), "b": _pkg({}, {"ggs/scripts": "managed"})}, lock, [], ["ggs"]))
 	check(not r.ok, "not ok")
 	check(_conflicts(r).contains("path ggs/scripts: declared by a and by b."), _conflicts(r))
 
@@ -287,3 +287,63 @@ func test_plan_remove_leaving_package_paths() -> void:
 	var r := Effects.plan(_input({"a": _pkg({}, {"x/one": "managed"})}, lock))
 	check(r.ok, "ok")
 	check_eq(r.paths_remove, [{"owner": "a", "rel": "x/two"}, {"owner": "c", "rel": "y"}], "removed")
+
+
+func test_plan_wider_path_over_user_files_conflicts() -> void:
+	var lock := {"p": {"files": ["ggs/c"]}}
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs": "managed"})}, lock, [], ["ggs", "ggs/c"]))
+	check(not r.ok, "not ok")
+	check(_conflicts(r).contains("path ggs: already exists and is not managed by addonkit"), _conflicts(r))
+	var r2 := Effects.plan(_input({"p": _pkg({}, {"ggs": "managed"}, true)}, lock, [], ["ggs", "ggs/c"]))
+	check(r2.ok, "adopt allows it")
+	var lock2 := {"a": {"files": ["ggs/c"]}}
+	var r3 := Effects.plan(_input({"b": _pkg({}, {"ggs": "managed"})}, lock2, [], ["ggs"]))
+	check(not r3.ok, "leaving owner's child does not own the wider path")
+
+
+func test_plan_released_name_and_path_taken_over() -> void:
+	var lock := {"a": {"autoloads": {"X": "res://addons/a/x.gd"}, "files": ["ggs/c"]}}
+	var r := Effects.plan(_input({"a": _pkg(), "b": _pkg({"X": "res://addons/b/x.gd"}, {"ggs/c": "managed"})}, lock, [["X", "*res://addons/a/x.gd"]], ["ggs/c"]))
+	check(r.ok, _conflicts(r))
+	check_eq(r.set, {"X": "res://addons/b/x.gd"}, "taken over")
+	check_eq(r.paths_swap, [{"owner": "b", "rel": "ggs/c"}], "path taken over")
+	check_eq(r.paths_remove.size(), 0, "not removed")
+
+
+func test_plan_takeover_hand_changed_warns() -> void:
+	var lock := {"a": {"autoloads": {"X": "res://addons/a/x.gd"}}}
+	var r := Effects.plan(_input({"b": _pkg({"X": "res://addons/b/x.gd"})}, lock, [["X", "*res://mine.gd"]]))
+	check(r.ok, "ok")
+	check_eq(r.warnings, PackedStringArray(["autoload X: changed by hand; reset to res://addons/b/x.gd."]), "warning")
+
+
+func test_plan_conflicts_not_duplicated() -> void:
+	var lock := {"a": {"files": ["ggs/a", "ggs/b"]}}
+	var r := Effects.plan(_input({"a": _pkg({}, {"ggs": "managed"}), "b": _pkg({}, {"ggs/scripts": "managed"})}, lock, [], ["ggs"]))
+	var seen := {}
+	for c in r.conflicts:
+		check(not seen.has(c), "unique: %s" % c)
+		seen[c] = true
+
+
+func test_plan_overlap_within_one_package() -> void:
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs": "managed", "ggs/s": "seed"})}))
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts[0], "path ggs/s: declared twice by p (overlaps ggs).", "copy")
+
+
+func test_plan_exists_callable_missing_fails_closed() -> void:
+	var r := Effects.plan({"packages": {"p": _pkg({}, {"a": "managed"})}, "order": ["p"], "lock": {}, "project": []})
+	check(not r.ok, "not ok")
+	check_eq(r.conflicts[0], "internal: exists callable missing", "copy")
+
+
+func test_plan_adopt_has_no_effect_on_autoloads() -> void:
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://addons/a/a.gd"}, {}, true)}, {}, [["A", "*res://mine.gd"]]))
+	check(not r.ok, "user entry still conflicts with adopt")
+
+
+func test_plan_identical_value_outside_package_files_conflicts() -> void:
+	var r := Effects.plan(_input({"a": _pkg({"A": "res://elsewhere/a.gd"})}, {}, [["A", "*res://elsewhere/a.gd"]]))
+	check(not r.ok, "not ok")
+	check(_conflicts(r).contains("autoload A: res://elsewhere/a.gd is not inside a's files"), _conflicts(r))

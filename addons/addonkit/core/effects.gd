@@ -99,14 +99,26 @@ static func owns_path(name: String, managed: Array, res_path: String) -> bool:
 	return false
 
 
+static func _plan_empty() -> Dictionary:
+	return {"ok": true, "conflicts": PackedStringArray(), "warnings": PackedStringArray(), "want": [], "owned_before": PackedStringArray(), "set": {}, "remove": PackedStringArray(), "paths_swap": [], "paths_seed": [], "paths_remove": [], "owned": {}}
+
+
 ## Preflight for the whole target state. Pure: no file system, no project access
 ## except through `input.exists` (rel -> bool). See the design spec, "Preflight and
 ## conflict rules (#20)". Collects every conflict; `ok` is false iff there is one.
+## Contract: every `paths_remove` entry is applied BEFORE `paths_swap` and
+## `paths_seed` (the applier relies on it). A seed path that exists at plan time
+## inside a path being removed in this run is skipped (known edge case).
 static func plan(input: Dictionary) -> Dictionary:
 	var packages: Dictionary = input.get("packages", {})
 	var order: Array = input.get("order", [])
 	var lock: Dictionary = input.get("lock", {})
 	var exists: Callable = input.get("exists", Callable())
+	if not exists.is_valid():
+		var fail := _plan_empty()
+		fail.ok = false
+		fail.conflicts = PackedStringArray(["internal: exists callable missing"])
+		return fail
 	var project := {}
 	for e in input.get("project", []):
 		if not project.has(e[0]):
@@ -166,12 +178,12 @@ static func plan(input: Dictionary) -> Dictionary:
 				if lo[0] == p:
 					if cur != null and cur != "*" + lo[1] and cur != want_value:
 						warnings.append("autoload %s: changed by hand; reset to %s." % [n, path])
-				elif packages.has(lo[0]):
-					if not packages[lo[0]].get("autoloads", {}).has(n):
-						conflicts.append("autoload %s: declared by %s (%s) and by %s (%s). Remove one of them, or set \"autoloads\": {} on one entry in addonkit.cfg if you register it yourself." % [n, lo[0], lo[1], p, path])
-						continue
-					# Still declared by the staying owner: reported when it is reached.
-				# else: previous owner leaves the target; take over.
+				else:
+					# The previous owner leaves, or stays but no longer declares the
+					# name (released): take over. A staying owner that still declares
+					# it is reported as a declaration conflict when it is reached.
+					if cur != null and cur != "*" + lo[1] and cur != want_value:
+						warnings.append("autoload %s: changed by hand; reset to %s." % [n, path])
 			elif cur != null and cur != want_value:
 				conflicts.append("autoload %s: already in project.godot as %s (user). Remove it from Project Settings > Autoload, or set \"autoloads\": {} on %s in addonkit.cfg." % [n, cur, p])
 				continue
@@ -185,6 +197,10 @@ static func plan(input: Dictionary) -> Dictionary:
 			var mode := str(extra[rel_v])
 			var clash := false
 			for c in claimed_paths:
+				if c.owner == p and _overlap(c.rel, rel):
+					conflicts.append("path %s: declared twice by %s (overlaps %s)." % [rel, p, c.rel])
+					clash = true
+					break
 				if c.owner != p and _overlap(c.rel, rel) and (mode == "managed" or c.mode == "managed"):
 					conflicts.append("path %s: declared by %s and by %s." % [rel, c.owner, p])
 					clash = true
@@ -193,31 +209,22 @@ static func plan(input: Dictionary) -> Dictionary:
 				continue
 			claimed_paths.append({"rel": rel, "owner": p, "mode": mode})
 			if mode == "seed":
-				if exists.is_valid() and exists.call(rel):
+				if exists.call(rel):
 					continue
 				paths_seed.append({"owner": p, "rel": rel})
 				continue
+			# Owned only when `rel` is a lock file or inside one (any owner: the
+			# same package, a leaving one, or one that stays but dropped it). A
+			# lock file merely inside `rel` does not make the wider path ours.
 			var own := false
-			var bad := false
 			for q in lock:
-				var qf: Array = lock[q].get("files", [])
-				for f in qf:
-					if not _overlap(str(f), rel):
-						continue
-					if q == p:
+				for f in lock[q].get("files", []):
+					var fs := str(f)
+					if rel == fs or rel.begins_with(fs + "/"):
 						own = true
-					elif packages.has(q):
-						if not _declares_overlap(packages[q], rel):
-							conflicts.append("path %s: declared by %s and by %s." % [rel, q, p])
-							bad = true
-					else:
-						own = true
-			if bad:
+			if not own and exists.call(rel) and not adopt:
+				conflicts.append("path %s: already exists and is not managed by addonkit. Move it away, or re-run `add %s` with --adopt." % [rel, p])
 				continue
-			if not own and exists.is_valid() and exists.call(rel):
-				if not adopt:
-					conflicts.append("path %s: already exists and is not managed by addonkit. Move it away, or re-run `add %s` with --adopt." % [rel, p])
-					continue
 			paths_swap.append({"owner": p, "rel": rel})
 			files_of[p].append(rel)
 
@@ -269,14 +276,6 @@ static func plan(input: Dictionary) -> Dictionary:
 ## Equal, or one is a prefix of the other followed by "/".
 static func _overlap(a: String, b: String) -> bool:
 	return a == b or a.begins_with(b + "/") or b.begins_with(a + "/")
-
-
-static func _declares_overlap(pk: Dictionary, rel: String) -> bool:
-	var extra: Dictionary = pk.get("extra_paths", {})
-	for r in extra:
-		if extra[r] == "managed" and _overlap(str(r), rel):
-			return true
-	return false
 
 
 static func _fail(out: Dictionary, name: String, msg: String) -> Dictionary:
