@@ -272,7 +272,7 @@ func _disable_enabled(names: PackedStringArray) -> void:
 			_bridge.set_plugin_enabled(n, false)
 			_disabled_any = true
 			_disabled.append(n)
-			_restore_autoloads("disable", n)
+			_restore_autoloads("disable", n, names)
 
 
 ## After a failed run (the core rolled the folders back): enables again exactly
@@ -304,8 +304,10 @@ func _apply_plan() -> void:
 ## Puts the planned state back after plugin code ran on `phase` ("enable" or
 ## "disable") of plugin `plugin`: plan names get their planned value, removed
 ## names stay removed, other names the pre-run snapshot knew get that value
-## back; anything else is left alone. Each correction is logged.
-func _restore_autoloads(phase: String, plugin: String) -> void:
+## back; anything else is left alone. `doomed` (the before_remove hook only):
+## packages whose folders are about to be deleted; their own autoloads are not
+## restored, the plugin's cleanup wins for its own files. Each correction is logged.
+func _restore_autoloads(phase: String, plugin: String, doomed: PackedStringArray = PackedStringArray()) -> void:
 	var cur: Dictionary = _bridge.get_autoloads()
 	var names := {}
 	for n in _plan.get("set", {}):
@@ -332,6 +334,8 @@ func _restore_autoloads(phase: String, plugin: String) -> void:
 			_bridge.remove_autoload(n)
 		else:
 			var want := str(_snapshot[n])
+			if _package_of(want.trim_prefix("*")) in doomed:
+				continue
 			if had and now == want:
 				continue
 			if want.begins_with("*"):

@@ -524,3 +524,58 @@ func test_dock_restores_snapshot_values() -> void:
 	check_eq(b.autoloads.get("Mine"), "*res://mine.gd", "starred value re-added")
 	check_eq(b.autoloads.get("Raw"), "res://raw.gd", "raw value restored as is")
 	check(b.index_of_call("set_autoload_raw", ["Raw", "res://raw.gd"]) >= 0, "raw restore through the bridge")
+
+
+func test_dock_removed_plugin_cleans_its_own_undeclared_autoload() -> void:
+	var t := _fx("dc_fx_own")
+	EffectsWorld.manifest(t.w, {"plain": "^1.0.0"})
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	var b = t.bridge
+	b.enabled = {"plain": true}
+	b.autoloads = {"PkgSingleton": "*res://addons/plain/s.gd"}
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "plain" and not on:
+			b.autoloads.erase("PkgSingleton")
+	r = await t.ctl.run("remove", ["plain"])
+	check(r.ok, "remove ok " + str(r.get("error", "")))
+	check(not b.autoloads.has("PkgSingleton"), "no dangling autoload: " + str(b.autoloads))
+
+
+func test_dock_restore_runs_after_reenable() -> void:
+	var bridge := FakeBridge.new()
+	bridge.enabled = {"dialogue": true}
+	bridge.autoloads = {"Mine": "*res://mine.gd"}
+	var kit := FailingKit.new()
+	kit.addons_root = tmp_dir("dc_fail_restore")
+	DirAccess.make_dir_recursive_absolute(kit.addons_root + "/dialogue")
+	var f := FileAccess.open(kit.addons_root + "/dialogue/plugin.cfg", FileAccess.WRITE)
+	f.store_string("[plugin]\nname=\"d\"\n")
+	f.close()
+	bridge.on_set = func(name: String, on: bool) -> void:
+		if name == "dialogue" and on:
+			bridge.autoloads.erase("Mine")
+	var t := {"bridge": bridge, "logs": [], "rows": [], "busy": [], "restart": []}
+	_wire(t, DockController.new(bridge, func(_token: String): return kit))
+	await t.ctl.run("remove", ["dialogue"])
+	check_eq(bridge.autoloads.get("Mine"), "*res://mine.gd", "restored after the re-enable")
+
+
+func test_dock_plugin_reregistering_a_removed_name_is_removed_again() -> void:
+	var t := _fx("dc_fx_rereg")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0", "plain": "^1.0.0"})
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	var b = t.bridge
+	check(b.autoloads.has("SaveManager"), "setup: SaveManager planned")
+	# The editor saved it into project.godot, which the core reads to plan the removal.
+	EffectsWorld.project(t.w, EffectsWorld.PROJECT + "\n[autoload]\n\nSaveManager=\"*" + EffectsWorld.SAVEKIT_PATH + "\"\n")
+	# Disabling savekit through the hook re-registers its own name; the plan
+	# removes it and a later enable of another plugin registers it once more.
+	b.enabled = {"savekit": true}
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "savekit" and not on:
+			b.autoloads["SaveManager"] = "*res://addons/other/x.gd"
+	r = await t.ctl.run("remove", ["savekit"])
+	check(r.ok, "remove ok " + str(r.get("error", "")))
+	check(not b.autoloads.has("SaveManager"), "removed: " + str(b.autoloads))

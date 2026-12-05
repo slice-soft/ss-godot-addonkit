@@ -116,6 +116,8 @@ func remove_autoload(name: String) -> void:
 
 ## Restores a value that is not a "*" singleton as it was; the editor owns
 ## project.godot here, so it is saved through ProjectSettings.
+## ProjectSettings.save() writes the whole in-memory project, which is
+## acceptable here because the editor's own save would write the same state.
 func set_autoload_raw(name: String, value: String) -> void:
 	ProjectSettings.set_setting("autoload/" + name, value)
 	ProjectSettings.save()
