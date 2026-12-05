@@ -140,3 +140,60 @@ func test_mac_metadata_ignored() -> void:
 	check(whole.ok, "whole extract ok")
 	check(not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(d + "/out_all/__MACOSX")), "__MACOSX not extracted")
 	check(not FileAccess.file_exists(d + "/out_all/.DS_Store"), "root .DS_Store not extracted")
+
+
+func _ggs_zip(d: String) -> String:
+	return _zip(d, {
+		"ggs-3.3.0/addons/ggs/plugin.cfg": "[plugin]\nname=\"GGS\"\n",
+		"ggs-3.3.0/addons/ggs/core/global_manager/global_manager.tscn": "[gd_scene format=3 uid=\"uid://esw7j7or7gpd\"]\n\n[node name=\"X\" type=\"Node\"]\n",
+		"ggs-3.3.0/addons/ggs/core/x.gd": "extends Node\n",
+		"ggs-3.3.0/addons/ggs/core/x.gd.uid": "uid://abc123\n",
+		"ggs-3.3.0/ggs/scripts/a.gd": "a",
+		"ggs-3.3.0/ggs/plugin_settings.tres": "s",
+	})
+
+
+func test_root_of() -> void:
+	var d := tmp_dir("arc_root")
+	check_eq(Archive.root_of(_ggs_zip(d)), "ggs-3.3.0/", "github top folder")
+	var flat := _zip(tmp_dir("arc_root_flat"), {"plugin.cfg": "c", "x.gd": "x"})
+	check_eq(Archive.root_of(flat), "", "flat zip")
+	check_eq(Archive.root_of(d + "/missing.zip"), "", "unopenable")
+
+
+func test_read_text_and_list() -> void:
+	var z := _ggs_zip(tmp_dir("arc_read"))
+	check(Archive.read_text(z, "ggs-3.3.0/addons/ggs/plugin.cfg").contains("name=\"GGS\""), "plugin.cfg text")
+	check_eq(Archive.read_text(z, "ggs-3.3.0/nope"), "", "missing entry")
+	check_eq(Archive.read_text(tmp_dir("arc_read2") + "/missing.zip", "x"), "", "unopenable")
+	check(Archive.list(z).has("ggs-3.3.0/ggs/scripts/a.gd"), "list has entry")
+
+
+func test_extract_paths() -> void:
+	var d := tmp_dir("arc_paths")
+	var z := _ggs_zip(d)
+	var r := Archive.extract_paths(z, "ggs-3.3.0/", PackedStringArray(["ggs/scripts", "ggs/plugin_settings.tres"]), d + "/dest")
+	check(r.ok, "ok: " + str(r.error))
+	check_eq(FileAccess.get_file_as_string(d + "/dest/ggs/scripts/a.gd"), "a", "folder file")
+	check_eq(FileAccess.get_file_as_string(d + "/dest/ggs/plugin_settings.tres"), "s", "single file")
+	var m := Archive.extract_paths(z, "ggs-3.3.0/", PackedStringArray(["ggs/nope"]), d + "/dest2")
+	check(not m.ok, "missing fails")
+	check_eq(m.missing, PackedStringArray(["ggs/nope"]), "missing list")
+	check_eq(m.error, "ggs/nope: not found in the archive", "missing error")
+
+
+func test_extract_paths_refuses_unsafe() -> void:
+	var d := tmp_dir("arc_paths_bad")
+	var z := _zip(d, {"r/ggs/../evil.txt": "x", "r/ggs/ok.txt": "y"})
+	var r := Archive.extract_paths(z, "r/", PackedStringArray(["ggs"]), d + "/dest")
+	check(not r.ok, "unsafe refused")
+	check(String(r.error).contains("unsafe path"), "error names unsafe path")
+	var r2 := Archive.extract_paths(z, "r/", PackedStringArray(["../x"]), d + "/dest3")
+	check(not r2.ok, "unsafe rel refused")
+
+
+func test_find_uid() -> void:
+	var z := _ggs_zip(tmp_dir("arc_uid"))
+	check_eq(Archive.find_uid(z, "ggs-3.3.0/", "uid://esw7j7or7gpd"), "addons/ggs/core/global_manager/global_manager.tscn", "scene header")
+	check_eq(Archive.find_uid(z, "ggs-3.3.0/", "uid://abc123"), "addons/ggs/core/x.gd", "sidecar")
+	check_eq(Archive.find_uid(z, "ggs-3.3.0/", "uid://nope"), "", "unknown")

@@ -2,6 +2,8 @@ extends RefCounted
 ## Reads and writes addonkit.cfg (manifest), addonkit.lock and the [dependencies]
 ## section of plugin.cfg. All functions are static; load with preload().
 
+const Effects = preload("res://addons/addonkit/core/effects.gd")
+
 const MANIFEST := "res://addonkit.cfg"
 const LOCKFILE := "res://addonkit.lock"
 
@@ -9,6 +11,8 @@ const LOCK_KEYS := ["version", "source", "tag", "url", "sha256", "path"]
 ## Lock keys that may not be "". `path` may: "" is the archive root.
 const REQUIRED_LOCK_VALUES := ["version", "source", "tag", "url", "sha256"]
 const OPTIONAL_KEYS := ["tag_prefix", "path", "asset"]
+## Manifest keys holding Dictionaries. Presence is meaningful: absent != {}.
+const EFFECT_KEYS := ["autoloads", "extra_paths"]
 
 
 static func parse_source(s: String) -> Dictionary:
@@ -59,6 +63,11 @@ static func _deps_from_cfg(cfg: ConfigFile, where: String) -> Dictionary:
 		for k in OPTIONAL_KEYS:
 			if value.has(k):
 				dep[k] = str(value[k])
+		for k in EFFECT_KEYS:
+			if value.has(k):
+				if typeof(value[k]) != TYPE_DICTIONARY:
+					return _deps_result(false, {}, "%s: dependency '%s' key \"%s\" must be a dictionary" % [where, key, k])
+				dep[k] = (value[k] as Dictionary).duplicate(true)
 		deps[String(key)] = dep
 	return _deps_result(true, deps, "")
 
@@ -79,6 +88,9 @@ static func write_manifest_entry(path: String, name: String, spec: Dictionary) -
 		var v := str(spec.get(k, ""))
 		if v != "":
 			entry[k] = v
+	for k in EFFECT_KEYS:
+		if spec.has(k) and typeof(spec[k]) == TYPE_DICTIONARY:
+			entry[k] = (spec[k] as Dictionary).duplicate(true)
 	cfg.set_value("dependencies", name, entry)
 	return cfg.save(path)
 
@@ -129,6 +141,29 @@ static func read_lock(path: String) -> Dictionary:
 				return _lock_result(false, {}, "%s: [%s] key 'requested_by' must be an array of strings" % [path, section])
 			req.append(r)
 		e["requested_by"] = req
+		for k in ["autoloads", "declared"]:
+			var d = cfg.get_value(section, k, {})
+			if typeof(d) != TYPE_DICTIONARY:
+				return _lock_result(false, {}, "%s: [%s] key '%s' must be a dictionary" % [path, section, k])
+			e[k] = (d as Dictionary).duplicate(true)
+		for an in e.autoloads:
+			var ap = e.autoloads[an]
+			if typeof(an) != TYPE_STRING or not String(an).is_valid_identifier():
+				return _lock_result(false, {}, "%s: [%s] key 'autoloads' has name %s, which is not a valid identifier" % [path, section, var_to_str(an)])
+			if typeof(ap) != TYPE_STRING or not String(ap).begins_with("res://") or Effects.has_dot_segments(ap):
+				return _lock_result(false, {}, "%s: [%s] key 'autoloads' has %s=%s; paths must start with res:// and have no empty, '.' or '..' segment" % [path, section, an, var_to_str(ap)])
+		var files = cfg.get_value(section, "files", [])
+		if typeof(files) != TYPE_ARRAY and typeof(files) != TYPE_PACKED_STRING_ARRAY:
+			return _lock_result(false, {}, "%s: [%s] key 'files' must be an array of strings" % [path, section])
+		var file_list := []
+		for f in files:
+			if typeof(f) != TYPE_STRING:
+				return _lock_result(false, {}, "%s: [%s] key 'files' must be an array of strings" % [path, section])
+			var pe := Effects.path_error(f)
+			if pe != "":
+				return _lock_result(false, {}, "%s: [%s] key 'files' has \"%s\": %s" % [path, section, f, pe])
+			file_list.append(f)
+		e["files"] = file_list
 		out[String(section)] = e
 	return _lock_result(true, out, "")
 
@@ -149,4 +184,13 @@ static func write_lock(path: String, entries: Dictionary) -> int:
 		for r in e.get("requested_by", []):
 			req.append(str(r))
 		cfg.set_value(name, "requested_by", req)
+		for k in ["autoloads", "declared"]:
+			var d = e.get(k, {})
+			if typeof(d) == TYPE_DICTIONARY and not d.is_empty():
+				cfg.set_value(name, k, d)
+		var files := []
+		for f in e.get("files", []):
+			files.append(str(f))
+		if not files.is_empty():
+			cfg.set_value(name, "files", files)
 	return cfg.save(path)

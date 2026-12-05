@@ -22,7 +22,7 @@ func _enter_tree() -> void:
 		return Addonkit.new(HttpFetcher.new(dock, token), "res://")
 	var make_self_updater := func(token: String):
 		return SelfUpdate.new(HttpFetcher.new(dock, token))
-	dock.setup(DockController.new(EditorBridge.new(), make_kit, make_self_updater))
+	dock.setup(DockController.new(EditorBridge.new(self), make_kit, make_self_updater))
 	add_control_to_dock(DOCK_SLOT_RIGHT_UL, dock)
 	print("addonkit: dock ready")
 

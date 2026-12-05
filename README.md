@@ -25,6 +25,53 @@ ss-gameforge-dialogue={
 
 An addon can declare its own dependencies in the same format, in a `[dependencies]` section of its `plugin.cfg`. addonkit installs those too, picking the lowest version that satisfies every requester.
 
+### Autoloads and extra paths
+
+Some addons need more than their folder: a global (autoload) registered in `project.godot`, or folders outside `addons/`. Declare them per dependency in `addonkit.cfg`:
+
+```ini
+[dependencies]
+
+savekit={
+"source": "github:x/savekit",
+"version": "^1.2.0",
+"autoloads": {"SaveManager": "res://addons/savekit/save_manager.gd"}
+}
+ggs={
+"source": "github:zijcht/godot-game-settings",
+"version": "^3.3.0",
+"autoloads": {"GGS": "res://addons/ggs/core/global_manager/global_manager.tscn"},
+"extra_paths": {
+"ggs/components": "managed",
+"ggs/scripts": "managed",
+"ggs/game_settings": "seed",
+"ggs/plugin_settings.tres": "seed"
+}
+}
+```
+
+- `autoloads` maps a name to a script or scene (`.gd`, `.tscn`, `.scn`) inside the addon. addonkit writes it to `[autoload]` in `project.godot` as a singleton and removes it with the addon. A name already registered for something else, or claimed by another addon, is rejected before anything changes.
+- `extra_paths` maps a path relative to the archive root (a file or folder, also its destination under `res://`) to a mode. `managed` belongs to the addon: replaced on every install and update, removed with it. `seed` is a template: copied only when it does not exist yet, then it is yours and addonkit never overwrites or removes it. Paths under `addons/`, `.godot/` and the like, and `..` or absolute paths, are rejected.
+- A `managed` path whose destination already exists and that addonkit does not manage yet is rejected, so nothing of yours is overwritten. This is likely when you copied `ggs/` into your project by hand before using addonkit: move it away, or take it over with `add <name> <source> --adopt` (its contents are then replaced by the addon's).
+- Priority: consumer (`addonkit.cfg`) over author (`plugin.cfg`), per key. If you set `autoloads` or `extra_paths` for an addon, the author's value for that key is ignored completely; `{}` turns it off.
+- These keys are only read on entries of your own `addonkit.cfg`, not on transitive dependencies. List a transitive dependency in your manifest to set them.
+- Detection: when an addon seems to register an autoload (`add_autoload_singleton` in its plugin script) or uses top-level folders it does not declare, and nothing is declared, the result prints a ready-to-paste `addonkit.cfg` value. Detected items are only suggestions; addonkit never applies them.
+
+### For addon authors
+
+Addons can declare the same things in their `plugin.cfg`, next to `[dependencies]`:
+
+```ini
+[autoloads]
+SaveManager="save_manager.gd"
+
+[extra_paths]
+ggs/components="managed"
+ggs/game_settings="seed"
+```
+
+An autoload path may be relative to the addon folder (`save_manager.gd` means `res://addons/<name>/save_manager.gd`) or a full `res://` path. Consumers can override or disable either section in their `addonkit.cfg`.
+
 ## Editor dock
 
 Enable addonkit under Project Settings > Plugins and an **Addons** dock appears (top right). The table lists every addon in `addonkit.cfg` and `addonkit.lock` with its range, locked version and status; a dependency pulled in by another addon shows `via <requester>` as its range. addonkit itself is never listed and cannot be added, updated or removed from the dock.
@@ -41,6 +88,8 @@ Enable addonkit under Project Settings > Plugins and an **Addons** dock appears 
 | Why? | Show, as a tree, what requires the selected addon. |
 
 Messages and errors go to the log at the bottom of the dock. While a command runs every button is disabled. After each change the editor rescans the filesystem, and the plugins of newly added addons are enabled through the editor.
+
+Declared autoloads are applied through the editor too (not by editing `project.godot` behind its back), in the same order as the CLI, and the log shows each change as `autoload added <name> (<addon>)` or `autoload removed <name> (<addon>)`. Enabling or disabling a plugin runs its code, which may register or remove autoloads of its own; afterwards the dock puts the planned autoloads back and logs each correction (for example `ggs registered autoload GGS on enable; restored ggs.`).
 
 **Restart bar.** When an update replaces the files of a plugin that is enabled, the running plugin still has the old code loaded. The dock then shows "Restart the editor to load the new version of: ..." with a **Restart editor** button, which saves and restarts the editor. addonkit never restarts the editor on its own.
 
@@ -82,6 +131,10 @@ Exit code is 0 on success and 1 on any error; errors go to stderr as `addonkit: 
 godot --headless -s res://addons/addonkit/cli.gd -- install --frozen
 ```
 
+A lock entry can also carry `autoloads` (what addonkit registered), `files` (its managed extra paths) and `declared` (the author's metadata). A project that uses autoloads or extra paths needs addonkit 0.2.0 or newer on every machine and in CI: older versions ignore these keys and drop them when they rewrite the lock. `--frozen` fails when the declared effects no longer match the lock.
+
+Upgrading from 0.1.0: consumer metadata in `addonkit.cfg` applies on the next `install`. The author metadata of an addon locked under 0.1.0 is picked up on the next `update <name>`.
+
 ## Download cache
 
 Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project user data folder, keyed by the project name), so each version is downloaded once. A cached zip that is corrupt is downloaded again. After every `install`, `add`, `update` or `remove` that writes the lock, the cache is pruned to the archives `addonkit.lock` references. `outdated` only reads GitHub tag lists and downloads nothing.
@@ -102,6 +155,8 @@ Private repositories are not supported yet: downloads never carry the token, so 
 ```
 GODOT=/path/to/godot bash tests/run_all.sh
 ```
+
+This also runs `tests/headless_boot.sh`, which installs a fixture with an autoload and extra paths into a throwaway project and boots it headless.
 
 ## Releases
 
