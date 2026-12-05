@@ -627,14 +627,18 @@ func _extract_paths(provider, target: Dictionary, todo: Array, old: Dictionary, 
 
 
 ## Step 3: edits project.godot once, as text: the plugin list (when
-## `plugins_change`) and [autoload] (when manage_autoloads). Written only when
+## `plugins_change`) and [autoload] (when manage_autoloads, and some autoload
+## is wanted now or was owned before). Written only when
 ## save_project_settings is on and the text changed; the write is recorded in
 ## `rb`. {ok, error, messages}
 func _write_project(rb: Dictionary, plugins_change: bool, enable: PackedStringArray, disable: PackedStringArray, eff: Dictionary, old: Dictionary) -> Dictionary:
 	var out := {"ok": true, "error": "", "messages": PackedStringArray()}
 	if not save_project_settings or not FileAccess.file_exists(project_file):
 		return out
-	if not plugins_change and not manage_autoloads:
+	# Nothing declared now and nothing owned before: [autoload] is not ours to
+	# read or edit (a project without declared autoloads behaves as in 0.1.0).
+	var autoloads_change: bool = manage_autoloads and not (eff.want.is_empty() and eff.owned_before.is_empty())
+	if not plugins_change and not autoloads_change:
 		return out
 	var text := FileAccess.get_file_as_string(project_file)
 	var edited := text
@@ -649,7 +653,7 @@ func _write_project(rb: Dictionary, plugins_change: bool, enable: PackedStringAr
 			out.error = "cannot safely edit the plugin list in %s%s." % [project_file, " (%s)" % sp.error if sp.error != "" else ""]
 			return out
 		edited = sp.text
-	if manage_autoloads:
+	if autoloads_change:
 		# Owned names that are neither kept nor removed (changed by hand) stay.
 		var owned := PackedStringArray()
 		for n in eff.owned_before:

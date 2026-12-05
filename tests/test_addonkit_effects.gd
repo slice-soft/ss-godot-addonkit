@@ -620,3 +620,21 @@ func test_global_class_autoload_name_rejected() -> void:
 	check(r.error.contains("savekit: autoload 'SaveManager' collides with a global script class"), "names it: " + r.error)
 	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot identical")
 	check(not _dir(w, "addons/savekit"), "nothing installed")
+
+
+func test_no_autoloads_leaves_unparseable_project_alone() -> void:
+	var w := EffectsWorld.world(self, "noparse")
+	EffectsWorld.manifest(w, {"plain": "^1.0.0"})
+	var first: Dictionary = await _install(w)
+	check(first.ok, "first ok " + str(first.error))
+	EffectsWorld.project(w, "config_version=5\n[broken\nx=\"\n")
+	var proj := EffectsWorld.bytes(w.root + "/project.godot")
+	var r: Dictionary = await _install(w)
+	check(r.ok, "reinstall ok as in 0.1.0 " + str(r.error))
+	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot untouched")
+	var w2 := EffectsWorld.world(self, "noparse2")
+	EffectsWorld.manifest(w2, {"plain": "^1.0.0"})
+	w2.ak.manage_plugins = false
+	EffectsWorld.project(w2, "config_version=5\n[broken\nx=\"\n")
+	var r2: Dictionary = await _install(w2)
+	check(r2.ok, "first install without plugin edits ok " + str(r2.error))
