@@ -118,7 +118,8 @@ static func _plan_empty() -> Dictionary:
 ## conflict rules (#20)". Collects every conflict; `ok` is false iff there is one.
 ## Contract: every `paths_remove` entry is applied BEFORE `paths_swap` and
 ## `paths_seed` (the applier relies on it). A seed path that exists at plan time
-## inside a path being removed in this run is skipped (known edge case).
+## inside a path being removed in this run is skipped, with a warning that the
+## next install copies it.
 static func plan(input: Dictionary) -> Dictionary:
 	var packages: Dictionary = input.get("packages", {})
 	var order: Array = input.get("order", [])
@@ -153,6 +154,7 @@ static func plan(input: Dictionary) -> Dictionary:
 	var paths_seed := []
 	var files_of := {} # pkg -> Array of rels (owned managed)
 	var owned := {}
+	var skipped_seeds := [] # seed rels that exist now
 
 	for p in order:
 		if not packages.has(p):
@@ -220,6 +222,7 @@ static func plan(input: Dictionary) -> Dictionary:
 			claimed_paths.append({"rel": rel, "owner": p, "mode": mode})
 			if mode == "seed":
 				if exists.call(rel):
+					skipped_seeds.append(rel)
 					continue
 				paths_seed.append({"owner": p, "rel": rel})
 				continue
@@ -267,6 +270,11 @@ static func plan(input: Dictionary) -> Dictionary:
 		for f in lock[q].get("files", []):
 			if not new_managed.has(str(f)):
 				paths_remove.append({"owner": str(q), "rel": str(f)})
+	for rel in skipped_seeds:
+		for e in paths_remove:
+			if rel == e.rel or rel.begins_with(e.rel + "/"):
+				warnings.append("path %s: will be copied on the next install (it sits inside %s, removed in this run)." % [rel, e.rel])
+				break
 
 	return {
 		"ok": conflicts.is_empty(),

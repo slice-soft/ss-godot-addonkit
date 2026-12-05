@@ -354,3 +354,12 @@ func test_merge_rejects_builtin_type_names() -> void:
 		var r := Effects.merge("p", {}, {"autoloads": {n: "a.gd"}})
 		check(not r.ok, "rejects %s" % n)
 		check(r.error.contains("built-in type"), "says why: " + r.error)
+
+
+func test_plan_seed_inside_removed_path_warns() -> void:
+	var lock := {"old": {"autoloads": {}, "files": ["ggs"]}}
+	var r := Effects.plan(_input({"p": _pkg({}, {"ggs/settings": "seed", "other": "seed"})}, lock, [], ["ggs", "ggs/settings", "other"]))
+	check(r.ok, "ok " + _conflicts(r))
+	check_eq(r.paths_seed, [], "nothing seeded now")
+	check_eq(r.paths_remove, [{"owner": "old", "rel": "ggs"}], "ggs removed")
+	check_eq(r.warnings, PackedStringArray(["path ggs/settings: will be copied on the next install (it sits inside ggs, removed in this run)."]), "warns once: " + str(r.warnings))
