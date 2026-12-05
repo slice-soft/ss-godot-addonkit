@@ -8,6 +8,9 @@ const Archive = preload("res://addons/addonkit/core/archive.gd")
 const IGNORED_TOP := ["addons", ".github", "docs", "tests", "test", "project.godot"]
 const IGNORED_TOP_PREFIX := ["README", "LICENSE", "CHANGELOG", "icon.svg", "."]
 const MAX_HOPS := 8
+const MAX_ARG_CHARS := 400
+const MAX_CALLS := 200
+const MAX_TEXT_BYTES := 1048576
 
 
 static func _const_map(text: String) -> Dictionary:
@@ -25,8 +28,27 @@ static func _var_map(body: String) -> Dictionary:
 	var re := RegEx.new()
 	re.compile("(?m)^[ \\t]*var\\s+(\\w+)\\s*(?::\\s*\\w+)?\\s*:?=\\s*(.+)$")
 	for m in re.search_all(body):
-		out[m.get_string(1)] = m.get_string(2).strip_edges()
+		out[m.get_string(1)] = _strip_comment(m.get_string(2)).strip_edges()
 	return out
+
+
+## The line without a trailing `#` comment (a `#` inside a string stays).
+static func _strip_comment(line: String) -> String:
+	var in_str := false
+	var i := 0
+	while i < line.length():
+		var c := line[i]
+		if in_str:
+			if c == "\\":
+				i += 1
+			elif c == "\"":
+				in_str = false
+		elif c == "\"":
+			in_str = true
+		elif c == "#":
+			return line.substr(0, i)
+		i += 1
+	return line
 
 
 ## Splits call arguments (text after the opening paren) at top-level commas,
@@ -37,7 +59,8 @@ static func _split_args(text: String, start: int) -> Array:
 	var cur := ""
 	var in_str := false
 	var i := start
-	while i < text.length():
+	var stop := mini(text.length(), start + MAX_ARG_CHARS)
+	while i < stop:
 		var c := text[i]
 		if in_str:
 			cur += c
@@ -102,18 +125,26 @@ static func autoloads(script_text: String, resolve_uid: Callable) -> Array:
 	call_re.compile("add_autoload_singleton\\s*\\(")
 	var func_re := RegEx.new()
 	func_re.compile("(?m)^[ \\t]*(?:static\\s+)?func\\s")
+	var func_starts: Array[int] = []
+	for f in func_re.search_all(script_text):
+		func_starts.append(f.get_start())
+	var fi := -1 # index of the last function starting before the current call
+	var calls := 0
 	for m in call_re.search_all(script_text):
+		calls += 1
+		if calls > MAX_CALLS:
+			break
 		var line_start := script_text.rfind("\n", m.get_start()) + 1
 		if script_text.substr(line_start, m.get_start() - line_start).strip_edges().begins_with("#"):
 			continue
-		if script_text.substr(line_start, m.get_start() - line_start).contains("func "):
+		if script_text.substr(line_start, m.get_start() - line_start).strip_edges().ends_with("func"):
 			continue
 		var args := _split_args(script_text, m.get_end())
 		if args.size() != 2:
 			continue
-		var fn_start := 0
-		for f in func_re.search_all(script_text.substr(0, m.get_start())):
-			fn_start = f.get_start()
+		while fi + 1 < func_starts.size() and func_starts[fi + 1] < m.get_start():
+			fi += 1
+		var fn_start: int = func_starts[fi] if fi >= 0 else 0
 		var vars := _var_map(script_text.substr(fn_start, m.get_start() - fn_start))
 		var name := _value(args[0], consts, vars, resolve_uid, 0)
 		if name == "" or name.begins_with("uid://"):
@@ -161,7 +192,7 @@ static func scan(zip_path: String, prefix: String, plugin_cfg_text: String, name
 	var found_autoloads: Array = []
 	if script_rel != "" and not script_rel.begins_with("/") and not ".." in script_rel.split("/"):
 		var text := Archive.read_text(zip_path, prefix + script_rel)
-		if text != "":
+		if text != "" and text.length() <= MAX_TEXT_BYTES:
 			var resolver := func(uid: String) -> String:
 				var rel := Archive.find_uid(zip_path, root, uid)
 				if rel == "":
@@ -177,7 +208,9 @@ static func scan(zip_path: String, prefix: String, plugin_cfg_text: String, name
 			continue
 		var under_addon := e.begins_with(prefix)
 		if under_addon and (e.ends_with(".gd") or e.ends_with(".tscn") or e.ends_with(".tres")):
-			texts.append(Archive.read_text(zip_path, e))
+			var t := Archive.read_text(zip_path, e)
+			if t.length() <= MAX_TEXT_BYTES:
+				texts.append(t)
 		if not e.begins_with(root) or (under_addon and rel_prefix == ""):
 			continue
 		tops.append(e.substr(root.length()))
@@ -197,10 +230,8 @@ static func messages(name: String, found: Dictionary, have_autoloads: bool, have
 				out.append("%s: plugin.gd seems to register autoload %s, but its path could not be read.\n  addonkit did not register it. Add \"autoloads\": {\"%s\": \"res://...\"} to its entry in addonkit.cfg." % [name, a.name, a.name])
 	var paths: PackedStringArray = found.get("extra_paths", PackedStringArray())
 	if not have_paths and not paths.is_empty():
-		var shown := PackedStringArray()
 		var entries := PackedStringArray()
 		for p in paths:
-			shown.append(p)
 			entries.append("\"%s\": \"managed\"" % p)
-		out.append("%s: the archive has %s outside addons/, and the addon refers to it.\n  addonkit did not copy it. To do so, add to its entry in addonkit.cfg:\n  \"extra_paths\": {%s}\n  Use \"seed\" instead of \"managed\" for anything you edit (e.g. settings)." % [name, ", ".join(shown), ", ".join(entries)])
+		out.append("%s: the archive has %s outside addons/, and the addon refers to it.\n  addonkit did not copy it. To do so, add to its entry in addonkit.cfg:\n  \"extra_paths\": {%s}\n  Use \"seed\" instead of \"managed\" for anything you edit (e.g. settings)." % [name, ", ".join(paths), ", ".join(entries)])
 	return out
