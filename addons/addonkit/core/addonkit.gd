@@ -66,6 +66,9 @@ var manage_autoloads := true
 ## project.godot is edited and the first addon folder is deleted.
 var before_remove: Callable
 
+## Tests only: replaces Installer.swap_in for extra paths (see _swap_path).
+var _swap_hook: Callable
+
 var project_root: String
 var manifest_path: String
 var lock_path: String
@@ -401,10 +404,17 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		if not stale.is_empty():
 			return _fail("addonkit.lock is out of date for %s; run `install` (or `update`) without --frozen to refresh it." % ", ".join(stale), msgs)
 	# Extra-path sources, extracted to staging before anything in the project
-	# changes (leftovers of an interrupted run are cleaned first).
-	Installer.clean_staging(staging_root)
+	# changes (leftovers of an interrupted run are cleaned first). A run whose
+	# roll back failed left copies only staging holds: refuse until the user
+	# recovered them.
 	var staging := ProjectSettings.globalize_path(staging_root)
-	var prep: Dictionary = await _extract_paths(provider, target, todo, old, eff, staging)
+	var marker := staging.path_join(Installer.RESTORE_FAILED)
+	if FileAccess.file_exists(marker):
+		return _fail("A previous run could not restore everything; the copies it lists are still in %s:\n%s\nRecover them by hand, then delete %s and re-run `%s`. Nothing was changed." % [
+			staging_root, FileAccess.get_file_as_string(marker).strip_edges(), marker, cmd], msgs)
+	Installer.clean_staging(staging_root)
+	var paths_dir := staging.path_join(Installer.PATHS_DIR)
+	var prep: Dictionary = await _extract_paths(provider, target, todo, old, eff, paths_dir)
 	if not prep.ok:
 		Installer.clean_staging(staging_root)
 		return _fail("%s Nothing was changed." % prep.error, msgs)
@@ -414,7 +424,8 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			doomed.append(name)
 	# Phase 2. Steps 0-3 (and the lock write) record what they replace in `rb`;
 	# any failure there puts everything back (_roll_back).
-	var rb := {"journal": [], "project": null, "project_written": false, "lock": null, "lock_written": false}
+	var rb := {"journal": [], "project": null, "project_written": false, "lock": null, "lock_written": false,
+		"project_saved": staging.path_join(Installer.PROJECT_SAVED), "lock_saved": staging.path_join(Installer.LOCK_SAVED)}
 	if FileAccess.file_exists(project_file):
 		rb.project = FileAccess.get_file_as_bytes(project_file)
 	if FileAccess.file_exists(lock_path):
@@ -425,9 +436,9 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		var live := _rel_abs(e.rel)
 		if not Installer.exists_any(live):
 			continue
-		var old_abs := staging.path_join("%s.paths.old" % e.owner).path_join(str(n_old))
+		var old_abs := paths_dir.path_join("%s.old" % e.owner).path_join(str(n_old))
 		n_old += 1
-		if Installer.swap_in("", live, old_abs) != OK:
+		if _swap_path("", live, old_abs) != OK:
 			return _fail(_roll_back(rb, "%s: cannot move %s aside." % [e.owner, e.rel], cmd), msgs)
 		rb.journal.append({"live": live, "old": old_abs, "label": "res://" + e.rel})
 	# 1. Swap addon folders, then the managed paths of each changed package.
@@ -459,15 +470,15 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 			msgs.append("%s %s up to date" % [name, t.version])
 		new_lock[name] = entry
 	for e in eff.paths_swap:
-		var src := staging.path_join("%s.paths.new" % e.owner).path_join(e.rel)
+		var src := paths_dir.path_join("%s.new" % e.owner).path_join(e.rel)
 		if not prep.extracted.has(src):
 			continue # unchanged package, path already in place
 		var live := _rel_abs(e.rel)
-		var old_abs := staging.path_join("%s.paths.old" % e.owner).path_join(str(n_old))
+		var old_abs := paths_dir.path_join("%s.old" % e.owner).path_join(str(n_old))
 		n_old += 1
 		var had := Installer.exists_any(live)
 		_note_mkdir(rb, live.get_base_dir())
-		if Installer.swap_in(src, live, old_abs) != OK:
+		if _swap_path(src, live, old_abs) != OK:
 			return _fail(_roll_back(rb, "%s: cannot move %s into place." % [e.owner, e.rel], cmd), msgs)
 		rb.journal.append({"live": live, "old": old_abs if had else "", "label": "res://" + e.rel})
 	# 2. Seeds, only where nothing exists now.
@@ -475,9 +486,9 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		var live := _rel_abs(e.rel)
 		if Installer.exists_any(live):
 			continue
-		var src := staging.path_join("%s.paths.new" % e.owner).path_join(e.rel)
+		var src := paths_dir.path_join("%s.new" % e.owner).path_join(e.rel)
 		_note_mkdir(rb, live.get_base_dir())
-		if Installer.swap_in(src, live, "") != OK:
+		if _swap_path(src, live, "") != OK:
 			return _fail(_roll_back(rb, "%s: cannot copy %s into place." % [e.owner, e.rel], cmd), msgs)
 		rb.journal.append({"live": live, "old": "", "label": "res://" + e.rel})
 		msgs.append("copied %s (seed)" % e.rel)
@@ -506,6 +517,8 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 	# 4. The lock.
 	var wrote_lock := false
 	if not frozen and (st.lock_exists or not new_lock.is_empty()):
+		if rb.lock != null and not _put_bytes(rb.lock_saved, rb.lock):
+			return _fail(_roll_back(rb, "cannot write %s." % rb.lock_saved, cmd), msgs)
 		rb.lock_written = true
 		var err := ConfigIO.write_lock(lock_path, new_lock)
 		if err != OK:
@@ -513,6 +526,7 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		wrote_lock = true
 	if plugins_change:
 		Installer.update_plugin_list(enable, doomed, addons_root, "")
+	_drop_saved(rb)
 	Installer.clean_staging(staging_root)
 	# 5. Orphans' folders.
 	var removed := PackedStringArray()
@@ -554,8 +568,8 @@ static func _note_mkdir(rb: Dictionary, abs_dir: String) -> void:
 ## places: every managed path of a package swapped in this run, the managed
 ## paths an unchanged package does not have in place yet (new to its lock
 ## `files` or missing on disk), and every seed path. Each goes to
-## <staging>/<owner>.paths.new/<rel>. {ok, error, extracted: {abs src: true}}
-func _extract_paths(provider, target: Dictionary, todo: Array, old: Dictionary, eff: Dictionary, staging: String) -> Dictionary:
+## <paths_dir>/<owner>.new/<rel>. {ok, error, extracted: {abs src: true}}
+func _extract_paths(provider, target: Dictionary, todo: Array, old: Dictionary, eff: Dictionary, paths_dir: String) -> Dictionary:
 	var out := {"ok": false, "error": "", "extracted": {}}
 	var rels := {} # owner -> PackedStringArray
 	for e in eff.paths_swap:
@@ -579,10 +593,10 @@ func _extract_paths(provider, target: Dictionary, todo: Array, old: Dictionary, 
 			out.error = "%s: checksum mismatch (expected %s, got %s). Run `update %s` to refresh addonkit.lock." % [
 				owner, t.sha256, Archive.sha256_bytes(b.bytes), owner]
 			return out
-		if DirAccess.make_dir_recursive_absolute(staging) != OK:
-			out.error = "%s: cannot create staging folder %s." % [owner, staging_root]
+		if DirAccess.make_dir_recursive_absolute(paths_dir) != OK:
+			out.error = "%s: cannot create staging folder %s." % [owner, paths_dir]
 			return out
-		var zip_path := staging.path_join(owner + ".paths.zip")
+		var zip_path := paths_dir.path_join(owner + ".zip")
 		var f := FileAccess.open(zip_path, FileAccess.WRITE)
 		if f == null:
 			out.error = "%s: cannot write %s." % [owner, zip_path]
@@ -590,7 +604,7 @@ func _extract_paths(provider, target: Dictionary, todo: Array, old: Dictionary, 
 		f.store_buffer(b.bytes)
 		var werr := f.get_error()
 		f.close()
-		var dest := staging.path_join(owner + ".paths.new")
+		var dest := paths_dir.path_join(owner + ".new")
 		var ex := {"ok": false, "error": "cannot write %s" % zip_path}
 		if werr == OK:
 			ex = Archive.extract_paths(zip_path, Archive.root_of(zip_path), rels[owner], dest)
@@ -644,12 +658,22 @@ func _write_project(rb: Dictionary, plugins_change: bool, enable: PackedStringAr
 			out.error = "cannot safely edit [autoload] in %s (%s)." % [project_file, sa.error]
 			return out
 		edited = sa.text
+		var after := {}
+		var rafter := ProjectText.read_autoloads(edited)
+		if rafter.ok:
+			for e in rafter.entries:
+				after[e[0]] = e[1]
 		for w in eff.want:
 			if before.get(w.name, "") != "*" + str(w.path):
 				out.messages.append("autoload added %s (%s)" % [w.name, _owner_of(eff.owned, w.name)])
 		for n in eff.remove:
-			out.messages.append("autoload removed %s (%s)" % [n, _owner_of(old, n)])
+			if before.has(n) and not after.has(n):
+				out.messages.append("autoload removed %s (%s)" % [n, _owner_of(old, n)])
 	if edited == text:
+		return out
+	if not _put_bytes(rb.project_saved, rb.project):
+		out.ok = false
+		out.error = "cannot write %s." % rb.project_saved
 		return out
 	var f := FileAccess.open(project_file, FileAccess.WRITE)
 	if f == null:
@@ -860,9 +884,9 @@ static func _sorted_list(a: Array) -> Array:
 func _roll_back(rb: Dictionary, error: String, cmd: String) -> String:
 	var stuck := PackedStringArray()
 	if rb.project_written and not _put_bytes(project_file, rb.project):
-		stuck.append(project_file)
+		stuck.append("%s (its previous copy is in %s)" % [project_file, rb.project_saved] if rb.project != null else project_file)
 	if rb.lock_written and not _put_bytes(lock_path, rb.lock):
-		stuck.append(lock_path)
+		stuck.append("%s (its previous copy is in %s)" % [lock_path, rb.lock_saved] if rb.lock != null else lock_path)
 	var j: Array = rb.journal
 	for i in range(j.size() - 1, -1, -1):
 		var e: Dictionary = j[i]
@@ -871,9 +895,28 @@ func _roll_back(rb: Dictionary, error: String, cmd: String) -> String:
 		elif Installer.restore(e.live, e.old) != OK:
 			stuck.append("%s (its previous copy is in %s)" % [e.label, e.old] if e.old != "" else e.label)
 	if not stuck.is_empty():
+		var staging := ProjectSettings.globalize_path(staging_root)
+		DirAccess.make_dir_recursive_absolute(staging)
+		_put_bytes(staging.path_join(Installer.RESTORE_FAILED), ("\n".join(stuck) + "\n").to_utf8_buffer())
 		return "%s Could not restore %s; check it by hand before re-running `%s`." % [error, ", ".join(stuck), cmd]
+	_drop_saved(rb)
 	Installer.clean_staging(staging_root)
 	return "%s Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were. Fix the problem and re-run `%s`." % [error, cmd]
+
+
+## Deletes the saved copies of project.godot and addonkit.lock.
+static func _drop_saved(rb: Dictionary) -> void:
+	for k in ["project_saved", "lock_saved"]:
+		if FileAccess.file_exists(rb[k]):
+			DirAccess.remove_absolute(rb[k])
+
+
+## Moves an extra path (Installer.swap_in); `_swap_hook`, when set (tests
+## only), is called instead with the same arguments.
+func _swap_path(new_abs: String, live_abs: String, old_abs: String) -> int:
+	if _swap_hook.is_valid():
+		return _swap_hook.call(new_abs, live_abs, old_abs)
+	return Installer.swap_in(new_abs, live_abs, old_abs)
 
 
 ## Writes `saved` (bytes, or null = the file did not exist) back to `path`.

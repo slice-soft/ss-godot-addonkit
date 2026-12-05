@@ -183,14 +183,30 @@ static func restore(live_abs: String, old_abs: String) -> int:
 	return _move(old_abs, live_abs)
 
 
-## Removes the leftovers of an interrupted run directly in the staging folder:
-## *.new, *.old (and *.paths.new / *.paths.old) folders or files, *.zip and
-## *.probe.zip files. Anything else is left. Best effort.
+## Sub-folder of the staging root for extra paths (<owner>.new, <owner>.old,
+## <owner>.zip). Addon names cannot contain "/", so install_one's
+## <name>.new / <name>.old / <name>.zip can never reach it.
+const PATHS_DIR := "paths"
+## Written to the staging root when a roll back could not restore everything;
+## lists where the previous copies are. While it exists nothing is cleaned.
+const RESTORE_FAILED := "RESTORE_FAILED"
+## Saved bytes of project.godot / addonkit.lock while a run may rewrite them.
+const PROJECT_SAVED := "project.godot.saved"
+const LOCK_SAVED := "addonkit.lock.saved"
+
+
+## Removes the leftovers of an interrupted run in the staging folder: direct
+## *.new and *.old folders or files, *.zip files (*.probe.zip included) and
+## the extra-path folder PATHS_DIR. Anything else is left (the *.saved
+## copies too). Does nothing while RESTORE_FAILED exists. Best effort.
 static func clean_staging(staging_root: String) -> void:
 	var p := _abs(staging_root)
+	if FileAccess.file_exists(p.path_join(RESTORE_FAILED)):
+		return
 	var da := _open_dir(p)
 	if da == null:
 		return
+	remove_tree(p.path_join(PATHS_DIR))
 	for d in da.get_directories():
 		if d.ends_with(".new") or d.ends_with(".old"):
 			remove_tree(p.path_join(d))

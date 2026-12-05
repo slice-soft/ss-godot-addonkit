@@ -6,6 +6,7 @@ const Addonkit = preload("res://addons/addonkit/core/addonkit.gd")
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 const EffectsWorld = preload("res://tests/effects_world.gd")
 const ProjectText = preload("res://addons/addonkit/core/project_text.gd")
+const Installer = preload("res://addons/addonkit/core/installer.gd")
 
 const SRC := EffectsWorld.SRC
 const ENABLED := "editor_plugins/enabled"
@@ -331,6 +332,7 @@ func test_remove_hand_changed_autoload_warns() -> void:
 	check(r.ok, "remove ok " + str(r.error))
 	check_eq(_autoloads(w), {"SaveManager": "*res://mine.gd"}, "hand-changed line kept")
 	check(_has_msg(r, "changed by hand"), "warns: " + str(r.messages))
+	check(not _has_msg(r, "autoload removed"), "no removal reported for a line that stays")
 
 
 func test_replace_savekit_with_savestate() -> void:
@@ -358,12 +360,11 @@ func test_failure_restores_everything() -> void:
 	EffectsWorld.project(w, _file(w, "project.godot").replace("GGS=\"*%s\"\n" % EffectsWorld.GGS_PATH, ""))
 	var proj := EffectsWorld.bytes(pg)
 	var lock := EffectsWorld.bytes(w.root + "/addonkit.lock")
-	var abs_pg := ProjectSettings.globalize_path(pg)
-	check_eq(OS.execute("chmod", ["444", abs_pg]), 0, "project.godot made read-only")
+	check(_read_only(pg, true), "project.godot made read-only")
 	_save_enabled()
 	var r: Dictionary = await w.ak.update("ggs")
 	_restore_enabled()
-	OS.execute("chmod", ["644", abs_pg])
+	_read_only(pg, false)
 	check(not r.ok, "fails")
 	check(r.error.contains("Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were."), "rolled back: " + r.error)
 	check(r.error.contains("re-run `update ggs`"), "names the command: " + r.error)
@@ -388,10 +389,9 @@ func test_failure_removes_new_paths_and_restores_removed() -> void:
 	EffectsWorld.manifest(w, {"ggs": spec})
 	var pg: String = w.root + "/project.godot"
 	EffectsWorld.project(w, _file(w, "project.godot").replace("GGS=\"*%s\"\n" % EffectsWorld.GGS_PATH, ""))
-	var abs_pg := ProjectSettings.globalize_path(pg)
-	OS.execute("chmod", ["444", abs_pg])
+	check(_read_only(pg, true), "project.godot made read-only")
 	var r: Dictionary = await _install(w)
-	OS.execute("chmod", ["644", abs_pg])
+	_read_only(pg, false)
 	check(not r.ok, "fails")
 	check(r.error.contains("Rolled back"), "rolled back: " + r.error)
 	check(_dir(w, "ggs/components") and FileAccess.file_exists(w.root + "/ggs/components/c.gd"), "dropped managed path restored")
@@ -400,7 +400,7 @@ func test_failure_removes_new_paths_and_restores_removed() -> void:
 
 func test_leftover_staging_cleaned() -> void:
 	var w := EffectsWorld.world(self, "leftover")
-	for d in ["ggs.old/x", "ggs.new/addons", "ggs.paths.new/ggs/scripts", "ggs.paths.old/0"]:
+	for d in ["ggs.old/x", "ggs.new/addons", "paths/ggs.new/ggs/scripts", "paths/ggs.old/0"]:
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.staging.path_join(d)))
 	var f := FileAccess.open(w.staging.path_join("ggs.zip"), FileAccess.WRITE)
 	f.store_string("junk")
@@ -443,3 +443,94 @@ func _dir_empty(path: String) -> bool:
 		return true
 	da.include_hidden = true
 	return da.get_files().is_empty() and da.get_directories().is_empty()
+
+
+## chmod 444 (on) / 644 (off) on a project file; true when chmod exited 0.
+## Callers turn it off right after the command, before any assertion, so a
+## failing check never leaves a read-only file behind.
+func _read_only(path: String, on: bool) -> bool:
+	return OS.execute("chmod", ["444" if on else "644", ProjectSettings.globalize_path(path)]) == 0
+
+
+func test_addon_named_like_paths_staging() -> void:
+	# "ggs.paths" is a valid addon name; its install_one staging
+	# (<staging>/ggs.paths.new|.old|.zip) must not touch ggs's extra paths.
+	var w := EffectsWorld.world(self, "pathsname")
+	var tag := "ggs.paths-v1.0.0"
+	w.f.routes[EffectsWorld.API + "tags?per_page=100&page=1"].data.append({"name": tag})
+	w.f.routes[EffectsWorld.CODELOAD + tag] = {"status": 200, "bytes": EffectsWorld.snapshot(w.root + "_src", tag)}
+	_ggs(w)
+	EffectsWorld.manifest(w, {"ggs.paths": "^1.0.0"})
+	var r: Dictionary = await _install(w)
+	check(r.ok, "ok " + str(r.error))
+	check_eq(_file(w, "addons/ggs.paths/version.txt"), "1.0.0", "ggs.paths installed")
+	check_eq(_file(w, "ggs/scripts/s.gd"), "# scripts 3.3.0\n", "ggs managed path in place")
+	check(FileAccess.file_exists(w.root + "/ggs/components/c.gd"), "ggs components in place")
+	check(_dir(w, "ggs/game_settings"), "ggs seed in place")
+	check(_dir_empty(w.staging), "staging empty")
+
+
+func test_restore_failed_marker_refuses() -> void:
+	var w := EffectsWorld.world(self, "marker")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(w.staging.path_join("paths/ggs.old/0")))
+	var f := FileAccess.open(w.staging.path_join("RESTORE_FAILED"), FileAccess.WRITE)
+	f.store_string("res://ggs/scripts (its previous copy is in /x/paths/ggs.old/0)\n")
+	f.close()
+	_ggs(w)
+	var proj := EffectsWorld.bytes(w.root + "/project.godot")
+	var r: Dictionary = await _install(w)
+	check(not r.ok, "refused")
+	check(r.error.contains("could not restore everything") and r.error.contains("res://ggs/scripts"), "lists the copies: " + r.error)
+	check(r.error.contains("RESTORE_FAILED") and r.error.contains("Nothing was changed."), "says how to go on: " + r.error)
+	check(not _dir(w, "addons/ggs") and not _dir(w, "ggs"), "nothing installed")
+	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock")
+	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot unchanged")
+	check(DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(w.staging.path_join("paths/ggs.old/0"))), "old copies kept")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(w.staging.path_join("RESTORE_FAILED")))
+	r = await _install(w)
+	check(r.ok, "runs again once the marker is deleted " + str(r.error))
+
+
+func test_failure_mid_step1_restores_swapped_paths() -> void:
+	var w := EffectsWorld.world(self, "midswap")
+	_ggs(w)
+	var first: Dictionary = await _install(w)
+	check(first.ok, "first ok " + str(first.error))
+	_write(w, "ggs/components/mine.txt", "user file in a managed path\n")
+	var proj := EffectsWorld.bytes(w.root + "/project.godot")
+	var lock := EffectsWorld.bytes(w.root + "/addonkit.lock")
+	# ggs/components is swapped first (paths in name order), ggs/scripts fails.
+	w.ak._swap_hook = func(new_abs: String, live_abs: String, old_abs: String) -> int:
+		if live_abs.ends_with("/ggs/scripts"):
+			return ERR_CANT_CREATE
+		return Installer.swap_in(new_abs, live_abs, old_abs)
+	_save_enabled()
+	var r: Dictionary = await w.ak.update("ggs")
+	_restore_enabled()
+	check(not r.ok, "fails")
+	check(r.error.contains("cannot move ggs/scripts into place") and r.error.contains("Rolled back"), "rolled back: " + r.error)
+	check_eq(_file(w, "ggs/components/mine.txt"), "user file in a managed path\n", "swapped path restored")
+	check_eq(_file(w, "ggs/scripts/s.gd"), "# scripts 3.3.0\n", "scripts untouched")
+	check_eq(_file(w, "addons/ggs/version.txt"), "3.3.0", "addon folder restored")
+	check(EffectsWorld.bytes(w.root + "/addonkit.lock") == lock, "lock unchanged")
+	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot unchanged")
+	check(_dir_empty(w.staging), "staging empty after the restore")
+
+
+func test_failure_removes_seeds_and_created_folders() -> void:
+	var w := EffectsWorld.world(self, "seedrb")
+	_ggs(w)
+	var pg: String = w.root + "/project.godot"
+	var proj := EffectsWorld.bytes(pg)
+	check(_read_only(pg, true), "project.godot made read-only")
+	var r: Dictionary = await _install(w)
+	_read_only(pg, false)
+	check(not r.ok, "fails")
+	check(r.error.contains("Rolled back"), "rolled back: " + r.error)
+	check(not _dir(w, "ggs"), "seeds, managed paths and the created ggs/ folder removed")
+	check(not _dir(w, "addons"), "created addons/ folder removed")
+	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock")
+	check(EffectsWorld.bytes(pg) == proj, "project.godot unchanged")
+	check(_dir_empty(w.staging), "staging empty after the restore")
+	var again: Dictionary = await _install(w)
+	check(again.ok, "re-running succeeds " + str(again.error))
