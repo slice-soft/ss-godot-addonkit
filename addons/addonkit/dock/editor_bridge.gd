@@ -38,6 +38,12 @@ class FirstOf:
 		if not fired:
 			await done
 
+var plugin: EditorPlugin
+
+
+func _init(editor_plugin: EditorPlugin) -> void:
+	plugin = editor_plugin
+
 
 ## The GitHub token from Editor Settings, "" when unset.
 func get_token() -> String:
@@ -87,3 +93,29 @@ func set_plugin_enabled(name: String, on: bool) -> void:
 ## Saves the open scenes and restarts the editor.
 func restart_editor() -> void:
 	EditorInterface.restart_editor(true)
+
+
+## Every autoload/<name> project setting: name -> value ("*" + path when it is
+## a singleton).
+func get_autoloads() -> Dictionary:
+	var out := {}
+	for p in ProjectSettings.get_property_list():
+		var key := str(p.name)
+		if key.begins_with("autoload/"):
+			out[key.substr("autoload/".length())] = str(ProjectSettings.get_setting(key))
+	return out
+
+
+func add_autoload(name: String, path: String) -> void:
+	plugin.add_autoload_singleton(name, path)
+
+
+func remove_autoload(name: String) -> void:
+	plugin.remove_autoload_singleton(name)
+
+
+## Restores a value that is not a "*" singleton as it was; the editor owns
+## project.godot here, so it is saved through ProjectSettings.
+func set_autoload_raw(name: String, value: String) -> void:
+	ProjectSettings.set_setting("autoload/" + name, value)
+	ProjectSettings.save()

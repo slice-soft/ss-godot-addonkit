@@ -11,6 +11,8 @@ const ENABLED := "editor_plugins/enabled"
 const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check for addonkit updates\" in the dock footer."
 const LISTED_ERROR := "addonkit is listed in addonkit.cfg or addonkit.lock; remove that entry by hand. addonkit updates itself from the dock footer, not through the lock."
 const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
+const Addonkit = preload("res://addons/addonkit/core/addonkit.gd")
+const EffectsWorld = preload("res://tests/effects_world.gd")
 
 
 ## A kit that fails a remove after its before_remove hook ran, as the core
@@ -18,6 +20,8 @@ const ConfigIO = preload("res://addons/addonkit/core/config_io.gd")
 class FailingKit:
 	extends RefCounted
 	var manage_plugins := true
+	var manage_autoloads := true
+	var addons_root := ""
 	var before_remove: Callable
 
 	func remove(_name: String) -> Dictionary:
@@ -330,7 +334,10 @@ func test_failure_after_disabling_warns() -> void:
 	var bridge := FakeBridge.new()
 	bridge.enabled = {"dialogue": true}
 	var t := {"bridge": bridge, "logs": [], "rows": [], "busy": [], "restart": []}
-	_wire(t, DockController.new(bridge, func(_token: String): return FailingKit.new()))
+	# No plugin.cfg in this addons folder: the plugin cannot be enabled again.
+	var kit := FailingKit.new()
+	kit.addons_root = tmp_dir("dc_fail_nocfg")
+	_wire(t, DockController.new(bridge, func(_token: String): return kit))
 	var r: Dictionary = await t.ctl.run("remove", ["dialogue"])
 	check_eq(r.ok, false, "remove failed")
 	check_eq(bridge.sets(), [["dialogue", false]], "dialogue was disabled")
@@ -404,3 +411,116 @@ func test_set_include_rc_reaches_bridge() -> void:
 	t.ctl.set_include_rc(false)
 	check_eq(t.bridge.include_rc, false, "off through the bridge")
 	check_eq(t.logs[-1], ["Only stable addonkit releases are offered.", false], "off logged")
+
+
+func test_failure_reenables_what_it_disabled() -> void:
+	var bridge := FakeBridge.new()
+	bridge.enabled = {"dialogue": true}
+	var kit := FailingKit.new()
+	kit.addons_root = tmp_dir("dc_fail_cfg")
+	DirAccess.make_dir_recursive_absolute(kit.addons_root + "/dialogue")
+	var f := FileAccess.open(kit.addons_root + "/dialogue/plugin.cfg", FileAccess.WRITE)
+	f.store_string("[plugin]\nname=\"d\"\n")
+	f.close()
+	var t := {"bridge": bridge, "logs": [], "rows": [], "busy": [], "restart": []}
+	_wire(t, DockController.new(bridge, func(_token: String): return kit))
+	var r: Dictionary = await t.ctl.run("remove", ["dialogue"])
+	check_eq(r.ok, false, "remove failed")
+	check_eq(bridge.sets(), [["dialogue", false], ["dialogue", true]], "disabled then enabled again")
+	check_eq(_errors(t), ["dialogue: cannot delete it."], "no disabled warning when re-enabled")
+
+
+## A dock over the effects world with a fake bridge; the kit never writes
+## project.godot (manage_plugins and manage_autoloads off).
+func _fx(id: String) -> Dictionary:
+	var w := EffectsWorld.world(self, id)
+	var t := {"w": w, "bridge": FakeBridge.new(), "logs": [], "rows": [], "busy": [], "restart": []}
+	var ctl := DockController.new(t.bridge, func(_token: String):
+		var ak = Addonkit.new(w.f, w.root)
+		ak.staging_root = w.staging
+		ak.cache_root = w.cache
+		ak.save_project_settings = true
+		return ak)
+	_wire(t, ctl)
+	return t
+
+
+func _has_log(t: Dictionary, needle: String) -> bool:
+	for l in t.logs:
+		if not l[1] and needle in l[0]:
+			return true
+	return false
+
+
+func test_dock_applies_autoloads_before_enable() -> void:
+	var t := _fx("dc_fx_apply")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0"})
+	var before := EffectsWorld.bytes(t.w.root + "/project.godot")
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	var b = t.bridge
+	var add: int = b.index_of_call("add_autoload", ["SaveManager", EffectsWorld.SAVEKIT_PATH])
+	var en: int = b.index_of_call("set_plugin_enabled", ["savekit", true])
+	check(add >= 0 and en >= 0 and add < en, "autoload added before the plugin is enabled: %d %d" % [add, en])
+	check_eq(EffectsWorld.bytes(t.w.root + "/project.godot"), before, "project.godot unchanged")
+	check_eq(b.autoloads, {"SaveManager": "*" + EffectsWorld.SAVEKIT_PATH}, "autoload present")
+
+
+func test_dock_restores_after_plugin_overwrite() -> void:
+	var t := _fx("dc_fx_over")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0", "savestate": {"version": "^1.0.0", "autoloads": {}}})
+	var b = t.bridge
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "savestate" and on:
+			b.autoloads["SaveManager"] = "*" + EffectsWorld.SAVESTATE_PATH
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check_eq(b.autoloads.get("SaveManager"), "*" + EffectsWorld.SAVEKIT_PATH, "savekit's value is back")
+	check(_has_log(t, "restored"), "restoration logged: " + str(t.logs))
+	check(_has_log(t, "savestate registered autoload SaveManager on enable; restored savekit."), "copy: " + str(t.logs))
+
+
+func test_dock_restores_after_disable_deletes_other() -> void:
+	var t := _fx("dc_fx_del")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0", "savestate": {"version": "^1.0.0", "autoloads": {}}})
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	var b = t.bridge
+	b.enabled = {"savekit": true, "savestate": true}
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "savestate" and not on:
+			b.autoloads.erase("SaveManager")
+	t.logs.clear()
+	r = await t.ctl.run("remove", ["savestate"])
+	check(r.ok, "remove ok " + str(r.get("error", "")))
+	check_eq(b.autoloads.get("SaveManager"), "*" + EffectsWorld.SAVEKIT_PATH, "SaveManager is back")
+	check(_has_log(t, "savestate removed autoload SaveManager on disable; restored savekit."), "copy: " + str(t.logs))
+
+
+func test_dock_leaves_unrelated_autoload() -> void:
+	var t := _fx("dc_fx_extra")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0"})
+	var b = t.bridge
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "savekit" and on:
+			b.autoloads["Extra"] = "*res://x.gd"
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check_eq(b.autoloads.get("Extra"), "*res://x.gd", "Extra untouched")
+	check_eq(b.autoloads.get("SaveManager"), "*" + EffectsWorld.SAVEKIT_PATH, "plan applied")
+
+
+func test_dock_restores_snapshot_values() -> void:
+	var t := _fx("dc_fx_snap")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0"})
+	var b = t.bridge
+	b.autoloads = {"Mine": "*res://mine.gd", "Raw": "res://raw.gd"}
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "savekit" and on:
+			b.autoloads.erase("Mine")
+			b.autoloads["Raw"] = "*res://other.gd"
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check_eq(b.autoloads.get("Mine"), "*res://mine.gd", "starred value re-added")
+	check_eq(b.autoloads.get("Raw"), "res://raw.gd", "raw value restored as is")
+	check(b.index_of_call("set_autoload_raw", ["Raw", "res://raw.gd"]) >= 0, "raw restore through the bridge")

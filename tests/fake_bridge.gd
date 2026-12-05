@@ -9,6 +9,9 @@ var restarts := 0
 ## name -> bool; set the starting state before a run.
 var enabled: Dictionary = {}
 var calls: Array = []
+## name -> value as in ProjectSettings autoload/<name>; on_set may mutate it to
+## simulate plugin code.
+var autoloads: Dictionary = {}
 ## Optional: called as on_set.call(name, on) inside set_plugin_enabled, before
 ## the state changes (lets a test look at the disk at that moment).
 var on_set: Callable
@@ -64,3 +67,31 @@ func sets() -> Array:
 		if c[0] == "set_plugin_enabled":
 			out.append(c[1])
 	return out
+
+
+func get_autoloads() -> Dictionary:
+	calls.append(["get_autoloads", []])
+	return autoloads.duplicate()
+
+
+func add_autoload(name: String, path: String) -> void:
+	calls.append(["add_autoload", [name, path]])
+	autoloads[name] = "*" + path
+
+
+func remove_autoload(name: String) -> void:
+	calls.append(["remove_autoload", [name]])
+	autoloads.erase(name)
+
+
+func set_autoload_raw(name: String, value: String) -> void:
+	calls.append(["set_autoload_raw", [name, value]])
+	autoloads[name] = value
+
+
+## Index in calls of the first call to `method` whose args equal `args`, -1 if none.
+func index_of_call(method: String, args: Array) -> int:
+	for i in calls.size():
+		if calls[i][0] == method and calls[i][1] == args:
+			return i
+	return -1
