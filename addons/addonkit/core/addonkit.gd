@@ -426,6 +426,9 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 	# any failure there puts everything back (_roll_back).
 	var rb := {"journal": [], "project": null, "project_written": false, "lock": null, "lock_written": false,
 		"project_saved": staging.path_join(Installer.PROJECT_SAVED), "lock_saved": staging.path_join(Installer.LOCK_SAVED)}
+	# The restore copies live in staging, which nothing else may have created
+	# yet (a run that installs nothing). A failure surfaces when saving.
+	DirAccess.make_dir_recursive_absolute(staging)
 	if FileAccess.file_exists(project_file):
 		rb.project = FileAccess.get_file_as_bytes(project_file)
 	if FileAccess.file_exists(lock_path):
@@ -897,8 +900,11 @@ func _roll_back(rb: Dictionary, error: String, cmd: String) -> String:
 	if not stuck.is_empty():
 		var staging := ProjectSettings.globalize_path(staging_root)
 		DirAccess.make_dir_recursive_absolute(staging)
-		_put_bytes(staging.path_join(Installer.RESTORE_FAILED), ("\n".join(stuck) + "\n").to_utf8_buffer())
-		return "%s Could not restore %s; check it by hand before re-running `%s`." % [error, ", ".join(stuck), cmd]
+		var marker := staging.path_join(Installer.RESTORE_FAILED)
+		var msg := "%s Could not restore %s; check it by hand before re-running `%s`." % [error, ", ".join(stuck), cmd]
+		if not _put_bytes(marker, ("\n".join(stuck) + "\n").to_utf8_buffer()):
+			msg += " Could not write %s either, so the next run may clean the copies listed above; recover them first." % marker
+		return msg
 	_drop_saved(rb)
 	Installer.clean_staging(staging_root)
 	return "%s Rolled back: the addons, extra paths, project.godot and addonkit.lock are as they were. Fix the problem and re-run `%s`." % [error, cmd]

@@ -534,3 +534,20 @@ func test_failure_removes_seeds_and_created_folders() -> void:
 	check(_dir_empty(w.staging), "staging empty after the restore")
 	var again: Dictionary = await _install(w)
 	check(again.ok, "re-running succeeds " + str(again.error))
+
+
+func test_no_staging_folder_remove_autoload() -> void:
+	# remove installs nothing: staging is never created by install_one or the
+	# extra-path extraction, yet the restore copies must still be saved.
+	var w := EffectsWorld.world(self, "nostaging")
+	EffectsWorld.manifest(w, {"savekit": "^1.0.0"})
+	var first: Dictionary = await _install(w)
+	check(first.ok, "first ok " + str(first.error))
+	remove_dir(w.staging)
+	_save_enabled()
+	var r: Dictionary = await w.ak.remove("savekit")
+	_restore_enabled()
+	check(r.ok, "remove ok " + str(r.error))
+	check_eq(_autoloads(w), {}, "SaveManager removed")
+	check(_has_msg(r, "autoload removed SaveManager (savekit)"), "message: " + str(r.messages))
+	check(_dir_empty(w.staging), "no saved copies left")
