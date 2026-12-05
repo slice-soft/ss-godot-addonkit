@@ -48,7 +48,7 @@ var _disabled: PackedStringArray = PackedStringArray()
 ## The autoloads before the kit ran, and the plan to keep over plugin code
 ## (empty until the kit returns).
 var _snapshot: Dictionary = {}
-var _plan: Dictionary = {"set": {}, "remove": PackedStringArray()}
+var _plan: Dictionary = {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}
 
 
 ## make_kit.call(token: String) returns a facade (core/addonkit.gd) instance;
@@ -140,7 +140,7 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 	busy_changed.emit(true)
 	_disabled_any = false
 	_disabled = PackedStringArray()
-	_plan = {"set": {}, "remove": PackedStringArray()}
+	_plan = {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}
 	_snapshot = _bridge.get_autoloads() if cmd in CHANGING else {}
 	var r: Dictionary
 	match cmd:
@@ -170,6 +170,8 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 		for n in r.get("enable", PackedStringArray()):
 			_bridge.set_plugin_enabled(n, true)
 			_restore_autoloads("enable", n)
+		# A restore after plugin code appends; put the plan's order back.
+		_order_autoloads()
 		var stale := PackedStringArray()
 		for n in r.get("updated", PackedStringArray()):
 			if _bridge.is_plugin_enabled(n):
@@ -290,15 +292,63 @@ func _reenable_disabled(kit) -> void:
 		log_line.emit(DISABLED_WARNING, true)
 
 
-## Applies the plan through the bridge: removals first, then additions in order.
+## Applies the plan through the bridge: removals first, then additions in the
+## plan's order, then the order of the planned names (_order_autoloads). Logs
+## each change with the CLI's wording.
 func _apply_plan() -> void:
 	var cur: Dictionary = _bridge.get_autoloads()
+	var owners: Dictionary = _plan.get("owners", {})
 	for n in _plan.get("remove", PackedStringArray()):
 		if cur.has(n):
 			_bridge.remove_autoload(n)
+			log_line.emit("autoload removed %s (%s)" % [n, owners.get(n, "?")], false)
+	for w in _planned():
+		if str(cur.get(w.name, "")) != "*" + str(w.path):
+			_bridge.add_autoload(w.name, str(w.path))
+			log_line.emit("autoload added %s (%s)" % [w.name, owners.get(w.name, "?")], false)
+	_order_autoloads()
+
+
+## The planned autoloads [{name, path}] in their final order: the plan's
+## `want`, or its `set` when a result carries no `want`.
+func _planned() -> Array:
+	if _plan.has("want"):
+		return _plan.want
+	var out: Array = []
 	for n in _plan.get("set", {}):
-		if str(cur.get(n, "")) != "*" + str(_plan.set[n]):
-			_bridge.add_autoload(n, str(_plan.set[n]))
+		out.append({"name": n, "path": str(_plan.set[n])})
+	return out
+
+
+## Makes the planned names that are registered appear in the plan's order:
+## from the first one out of place on, each is removed and added again
+## (adding appends), so the relative order matches `want`. Other names stay.
+func _order_autoloads() -> void:
+	var want: Array = []
+	var planned := {}
+	for w in _planned():
+		want.append(str(w.name))
+		planned[str(w.name)] = str(w.path)
+	var cur: Dictionary = _bridge.get_autoloads()
+	var have: Array = []
+	for n in cur:
+		if planned.has(n):
+			have.append(n)
+	var expected: Array = []
+	for n in want:
+		if cur.has(n):
+			expected.append(n)
+	var first := -1
+	for i in expected.size():
+		if have[i] != expected[i]:
+			first = i
+			break
+	if first < 0:
+		return
+	for i in range(first, expected.size()):
+		var n: String = expected[i]
+		_bridge.remove_autoload(n)
+		_bridge.add_autoload(n, planned[n])
 
 
 ## Puts the planned state back after plugin code ran on `phase` ("enable" or

@@ -31,8 +31,10 @@ extends RefCounted
 ##      Every command result also carries enable / disable / updated (sorted
 ##      names: new to the lock, removed, and re-swapped addons that were
 ##      already locked), empty when nothing applies or on failure, and
-##      autoloads_plan {set: {name: path}, remove: PackedStringArray} (the
-##      [autoload] entries addonkit wants and the owned ones it drops; empty on
+##      autoloads_plan {set: {name: path}, remove: PackedStringArray,
+##      want: [{name, path}], owners: {name: package}} (the [autoload] entries
+##      addonkit wants, the owned ones it drops, the wanted ones in their final
+##      order, and the package owning each name in set or remove; empty on
 ##      failure).
 ##   5. after success, cached zips of urls no longer in the lock are pruned
 
@@ -548,8 +550,13 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		for name in new_lock:
 			keep.append(new_lock[name].url)
 		provider.prune(keep)
+	var owners := {}
+	for n in eff.set:
+		owners[n] = _owner_of(eff.owned, n)
+	for n in eff.remove:
+		owners[n] = _owner_of(old, n)
 	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated,
-		"autoloads_plan": {"set": eff.set, "remove": eff.remove}}
+		"autoloads_plan": {"set": eff.set, "remove": eff.remove, "want": eff.want, "owners": owners}}
 
 
 ## Absolute path of a project-relative path.
@@ -1050,4 +1057,4 @@ static func _sorted(d: Dictionary) -> Array:
 static func _fail(error: String, messages: PackedStringArray = PackedStringArray()) -> Dictionary:
 	return {"ok": false, "messages": messages, "error": error,
 		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray(),
-		"autoloads_plan": {"set": {}, "remove": PackedStringArray()}}
+		"autoloads_plan": {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}}

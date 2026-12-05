@@ -60,7 +60,7 @@ func test_conflict_rejects_and_changes_nothing() -> void:
 	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot identical")
 	check(not FileAccess.file_exists(w.root + "/addonkit.lock"), "no lock")
 	check(not _dir(w, "addons/savekit") and not _dir(w, "addons/savestate"), "no addon folders")
-	check_eq(r.autoloads_plan, {"set": {}, "remove": PackedStringArray()}, "empty plan on failure")
+	check_eq(r.autoloads_plan, {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}, "empty plan on failure")
 	check(not FileAccess.file_exists(w.staging + "/savekit.probe.zip"), "probe zip deleted")
 
 
@@ -108,7 +108,7 @@ func test_detection_message_ggs() -> void:
 	check(_has_msg(r, "\"autoloads\": {\"GGS\": \"%s\"}" % EffectsWorld.GGS_PATH), "ready-to-paste autoload")
 	check(_has_msg(r, "\"extra_paths\": {\"ggs\": \"managed\"}"), "paths suggestion")
 	check(not _has_msg(r, "demo"), "demo not suggested")
-	check_eq(r.autoloads_plan, {"set": {}, "remove": PackedStringArray()}, "detected never applied")
+	check_eq(r.autoloads_plan, {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}, "detected never applied")
 	check_eq(_lock(w).ggs.autoloads, {}, "lock owns nothing")
 
 

@@ -579,3 +579,53 @@ func test_dock_plugin_reregistering_a_removed_name_is_removed_again() -> void:
 	r = await t.ctl.run("remove", ["savekit"])
 	check(r.ok, "remove ok " + str(r.get("error", "")))
 	check(not b.autoloads.has("SaveManager"), "removed: " + str(b.autoloads))
+
+
+func test_dock_logs_autoload_changes_like_the_cli() -> void:
+	var t := _fx("dc_fx_logs")
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0"})
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check(_has_log(t, "autoload added SaveManager (savekit)"), "added logged: " + str(t.logs))
+	check_eq(r.autoloads_plan.want, [{"name": "SaveManager", "path": EffectsWorld.SAVEKIT_PATH}], "plan carries want")
+	EffectsWorld.project(t.w, EffectsWorld.PROJECT + "\n[autoload]\n\nSaveManager=\"*" + EffectsWorld.SAVEKIT_PATH + "\"\n")
+	t.logs.clear()
+	r = await t.ctl.run("install")
+	check(r.ok, "reinstall ok " + str(r.get("error", "")))
+	check(not _has_log(t, "autoload added"), "nothing added again: " + str(t.logs))
+	r = await t.ctl.run("remove", ["savekit"])
+	check(r.ok, "remove ok " + str(r.get("error", "")))
+	check(_has_log(t, "autoload removed SaveManager (savekit)"), "removed logged: " + str(t.logs))
+	check_eq(r.autoloads_plan.want, [], "nothing wanted")
+
+
+func test_dock_orders_autoloads_like_the_plan() -> void:
+	var t := _fx("dc_fx_order")
+	var ggs := {"version": "^3.3.0", "autoloads": {"GGS": EffectsWorld.GGS_PATH}}
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0", "ggs": ggs})
+	var b = t.bridge
+	# Already registered (same values) but in the other order, after a user one.
+	b.autoloads = {"SaveManager": "*" + EffectsWorld.SAVEKIT_PATH, "Mine": "*res://mine.gd", "GGS": "*" + EffectsWorld.GGS_PATH}
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check_eq(r.autoloads_plan.want, [{"name": "GGS", "path": EffectsWorld.GGS_PATH}, {"name": "SaveManager", "path": EffectsWorld.SAVEKIT_PATH}], "plan order")
+	var owned := []
+	for n in b.autoloads:
+		if n != "Mine":
+			owned.append(n)
+	check_eq(owned, ["GGS", "SaveManager"], "final order matches the plan: " + str(b.autoloads.keys()))
+	check(b.autoloads.has("Mine"), "user autoload kept")
+
+
+func test_dock_keeps_plan_order_after_plugin_code() -> void:
+	var t := _fx("dc_fx_order2")
+	var ggs := {"version": "^3.3.0", "autoloads": {"GGS": EffectsWorld.GGS_PATH}}
+	EffectsWorld.manifest(t.w, {"savekit": "^1.0.0", "ggs": ggs})
+	var b = t.bridge
+	# Enabling ggs drops its autoload; the restore appends it after SaveManager.
+	b.on_set = func(name: String, on: bool) -> void:
+		if name == "ggs" and on:
+			b.autoloads.erase("GGS")
+	var r: Dictionary = await t.ctl.run("install")
+	check(r.ok, "install ok " + str(r.get("error", "")))
+	check_eq(b.autoloads.keys(), ["GGS", "SaveManager"], "plan order restored")
