@@ -2,6 +2,8 @@ extends RefCounted
 ## Reads and writes addonkit.cfg (manifest), addonkit.lock and the [dependencies]
 ## section of plugin.cfg. All functions are static; load with preload().
 
+const Effects = preload("res://addons/addonkit/core/effects.gd")
+
 const MANIFEST := "res://addonkit.cfg"
 const LOCKFILE := "res://addonkit.lock"
 
@@ -144,6 +146,12 @@ static func read_lock(path: String) -> Dictionary:
 			if typeof(d) != TYPE_DICTIONARY:
 				return _lock_result(false, {}, "%s: [%s] key '%s' must be a dictionary" % [path, section, k])
 			e[k] = (d as Dictionary).duplicate(true)
+		for an in e.autoloads:
+			var ap = e.autoloads[an]
+			if typeof(an) != TYPE_STRING or not String(an).is_valid_identifier():
+				return _lock_result(false, {}, "%s: [%s] key 'autoloads' has name %s, which is not a valid identifier" % [path, section, var_to_str(an)])
+			if typeof(ap) != TYPE_STRING or not String(ap).begins_with("res://") or Effects.has_dot_segments(ap):
+				return _lock_result(false, {}, "%s: [%s] key 'autoloads' has %s=%s; paths must start with res:// and have no empty, '.' or '..' segment" % [path, section, an, var_to_str(ap)])
 		var files = cfg.get_value(section, "files", [])
 		if typeof(files) != TYPE_ARRAY and typeof(files) != TYPE_PACKED_STRING_ARRAY:
 			return _lock_result(false, {}, "%s: [%s] key 'files' must be an array of strings" % [path, section])
@@ -151,6 +159,9 @@ static func read_lock(path: String) -> Dictionary:
 		for f in files:
 			if typeof(f) != TYPE_STRING:
 				return _lock_result(false, {}, "%s: [%s] key 'files' must be an array of strings" % [path, section])
+			var pe := Effects.path_error(f)
+			if pe != "":
+				return _lock_result(false, {}, "%s: [%s] key 'files' has \"%s\": %s" % [path, section, f, pe])
 			file_list.append(f)
 		e["files"] = file_list
 		out[String(section)] = e

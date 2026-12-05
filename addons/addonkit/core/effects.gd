@@ -65,7 +65,7 @@ static func merge(name: String, consumer: Dictionary, declared: Dictionary) -> D
 			p = "res://addons/%s/%s" % [name, p]
 		if not p.begins_with("res://"):
 			return _fail(out, name, "autoload '%s' path '%s' must start with res://" % [an_s, p])
-		if _has_dot_segments(p):
+		if has_dot_segments(p):
 			return _fail(out, name, "autoload '%s' path '%s' has an empty, '.' or '..' segment" % [an_s, p])
 		if p.get_extension() not in AUTOLOAD_EXTS:
 			return _fail(out, name, "autoload '%s' path '%s' must be a .gd, .tscn or .scn file" % [an_s, p])
@@ -88,7 +88,7 @@ static func merge(name: String, consumer: Dictionary, declared: Dictionary) -> D
 
 
 static func owns_path(name: String, managed: Array, res_path: String) -> bool:
-	if _has_dot_segments(res_path):
+	if has_dot_segments(res_path):
 		return false
 	if res_path.begins_with("res://addons/%s/" % name):
 		return true
@@ -285,7 +285,7 @@ static func _fail(out: Dictionary, name: String, msg: String) -> Dictionary:
 
 
 ## True when a res:// path has an empty, "." or ".." segment after the scheme.
-static func _has_dot_segments(res_path: String) -> bool:
+static func has_dot_segments(res_path: String) -> bool:
 	var rest := res_path.trim_prefix("res://")
 	for s in rest.split("/"):
 		if s == "" or s == "." or s == "..":

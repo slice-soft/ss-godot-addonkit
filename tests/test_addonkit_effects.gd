@@ -551,3 +551,29 @@ func test_no_staging_folder_remove_autoload() -> void:
 	check_eq(_autoloads(w), {}, "SaveManager removed")
 	check(_has_msg(r, "autoload removed SaveManager (savekit)"), "message: " + str(r.messages))
 	check(_dir_empty(w.staging), "no saved copies left")
+
+
+func test_bad_lock_files_touch_nothing() -> void:
+	var w := EffectsWorld.world(self, "badfiles")
+	EffectsWorld.manifest(w, {"savekit": "^1.0.0"})
+	var first: Dictionary = await _install(w)
+	check(first.ok, "first ok " + str(first.error))
+	var victim: String = w.root.get_base_dir().path_join("fx_badfiles_victim")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(victim))
+	_write(w, "../fx_badfiles_victim/keep.txt", "keep")
+	for bad in ["../fx_badfiles_victim", "addons", ""]:
+		var text := FileAccess.get_file_as_string(w.root + "/addonkit.lock") + "files=[%s]\n" % JSON.stringify(bad)
+		var lf := FileAccess.open(w.root + "/addonkit.lock", FileAccess.WRITE)
+		lf.store_string(text)
+		lf.close()
+		var lock := EffectsWorld.bytes(w.root + "/addonkit.lock")
+		var r: Dictionary = await _install(w)
+		check(not r.ok, "files %s rejected" % JSON.stringify(bad))
+		check(r.error.contains("Fix addonkit.lock") and r.error.contains("it was not changed"), "lock wording: " + r.error)
+		check(EffectsWorld.bytes(w.root + "/addonkit.lock") == lock, "lock untouched")
+		check_eq(_file(w, "../fx_badfiles_victim/keep.txt"), "keep", "victim folder untouched")
+		check(_dir(w, "addons/savekit"), "addons/savekit untouched")
+		# restore the good lock for the next case
+		lf = FileAccess.open(w.root + "/addonkit.lock", FileAccess.WRITE)
+		lf.store_string(text.replace("files=[%s]\n" % JSON.stringify(bad), ""))
+		lf.close()

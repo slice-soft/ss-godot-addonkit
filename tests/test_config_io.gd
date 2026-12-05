@@ -254,3 +254,35 @@ func test_lock_without_effect_keys() -> void:
 	check(not text.contains("autoloads="), "no autoloads line")
 	check(not text.contains("files="), "no files line")
 	check(not text.contains("declared="), "no declared line")
+
+
+const LOCK_HEAD := '[a]\nversion="1.0.0"\nsource="github:o/r"\ntag="v1.0.0"\nurl="https://x/y.zip"\nsha256="abc"\npath=""\nrequested_by=["<root>"]\n'
+
+
+func test_lock_bad_files_rejected() -> void:
+	var p := tmp_dir("lock_badfiles") + "/addonkit.lock"
+	for bad in ["../x", "addons", "", ".git", "/etc", "a/../b", "res://x"]:
+		_write(p, LOCK_HEAD + "files=[%s]\n" % JSON.stringify(bad))
+		var r := ConfigIO.read_lock(p)
+		check(not r.ok, "files %s rejected" % JSON.stringify(bad))
+		check(r.error.contains("'files'") and r.error.contains("[a]"), "names the key and section: " + r.error)
+	_write(p, LOCK_HEAD + 'files=["ggs/components", "ggs/x.tres"]\n')
+	check(ConfigIO.read_lock(p).ok, "safe files accepted")
+
+
+func test_lock_bad_autoloads_rejected() -> void:
+	var p := tmp_dir("lock_badauto") + "/addonkit.lock"
+	var bads := [
+		'{"1bad": "res://addons/a/a.gd"}',
+		'{"A": "addons/a/a.gd"}',
+		'{"A": "res://addons/a/../../x.gd"}',
+		'{"A": "res://addons//a.gd"}',
+		'{"A": 3}',
+	]
+	for bad in bads:
+		_write(p, LOCK_HEAD + "autoloads=%s\n" % bad)
+		var r := ConfigIO.read_lock(p)
+		check(not r.ok, "autoloads %s rejected" % bad)
+		check(r.error.contains("'autoloads'") and r.error.contains("[a]"), "names the key and section: " + r.error)
+	_write(p, LOCK_HEAD + 'autoloads={"SaveManager": "res://addons/a/m.gd"}\n')
+	check(ConfigIO.read_lock(p).ok, "valid autoload accepted")
