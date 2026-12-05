@@ -761,8 +761,9 @@ func _probe(name: String, path_hint: String, bytes: PackedByteArray, consumer: D
 
 
 ## Merges the metadata of every target addon and runs Effects.plan against
-## project.godot, the lock and the file system. Adds the merge errors and the
-## files missing from swapped archives to the plan's conflicts (ok false then).
+## project.godot, the lock and the file system. Adds the merge errors, the
+## files missing from swapped archives and the autoload files of unchanged
+## packages missing on disk to the plan's conflicts (ok false then).
 func _plan_effects(st: Dictionary, target: Dictionary, info: Dictionary, adopt_name: String) -> Dictionary:
 	var old: Dictionary = st.lock
 	var lines := PackedStringArray()
@@ -779,6 +780,8 @@ func _plan_effects(st: Dictionary, target: Dictionary, info: Dictionary, adopt_n
 		any_autoloads = any_autoloads or not m.autoloads.is_empty()
 		if info.has(name):
 			lines.append_array(_missing_in_archive(name, target[name].version, info[name], m))
+		else:
+			lines.append_array(_missing_on_disk(name, target[name].version, old.get(name, {}).get("files", []), m))
 	for name in old:
 		any_autoloads = any_autoloads or not old[name].get("autoloads", {}).is_empty()
 	var project := []
@@ -824,6 +827,36 @@ static func _missing_in_archive(name: String, version: String, probe: Dictionary
 		var entry: String = probe.prefix + path.substr(addon.length()) if path.begins_with(addon) else probe.root + path.trim_prefix("res://")
 		if not entries.has(entry):
 			out.append("%s: autoload %s points at %s, which is not in the archive of %s %s. Fix \"autoloads\" for %s in addonkit.cfg (it replaces the addon's plugin.cfg one)." % [
+				name, n, path, name, version, name])
+	return out
+
+
+## Conflict lines for the autoload files of an unchanged (not swapped)
+## package that are not on disk: in its addon folder, or in a managed extra
+## path it already owns (in its lock `files`) that is in place. A file inside
+## a managed path extracted in this run is not checked here.
+func _missing_on_disk(name: String, version: String, files: Array, m: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	var managed := []
+	for rel in m.extra_paths:
+		if m.extra_paths[rel] == "managed":
+			managed.append(rel)
+	var names: Array = m.autoloads.keys()
+	names.sort()
+	for n in names:
+		var path: String = m.autoloads[n]
+		if not Effects.owns_path(name, managed, path):
+			continue # Effects.plan reports it
+		var rel := path.trim_prefix("res://")
+		if not path.begins_with("res://addons/%s/" % name):
+			var in_place := false
+			for mrel in managed:
+				if (rel == mrel or rel.begins_with(mrel + "/")) and files.has(mrel) and Installer.exists_any(_rel_abs(mrel)):
+					in_place = true
+			if not in_place:
+				continue
+		if not FileAccess.file_exists(_rel_abs(rel)):
+			out.append("%s: autoload %s points at %s, which is not in %s %s as installed. Fix \"autoloads\" for %s in addonkit.cfg (it replaces the addon's plugin.cfg one)." % [
 				name, n, path, name, version, name])
 	return out
 

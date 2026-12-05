@@ -577,3 +577,34 @@ func test_bad_lock_files_touch_nothing() -> void:
 		lf = FileAccess.open(w.root + "/addonkit.lock", FileAccess.WRITE)
 		lf.store_string(text.replace("files=[%s]\n" % JSON.stringify(bad), ""))
 		lf.close()
+
+
+func test_unchanged_package_wrong_autoload_path_rejected() -> void:
+	var w := EffectsWorld.world(self, "unchnope")
+	EffectsWorld.manifest(w, {"savekit": "^1.0.0"})
+	var first: Dictionary = await _install(w)
+	check(first.ok, "first ok " + str(first.error))
+	EffectsWorld.manifest(w, {"savekit": {"version": "^1.0.0", "autoloads": {"Nope": "res://addons/savekit/nope.gd"}}})
+	var proj := EffectsWorld.bytes(w.root + "/project.godot")
+	var lock := EffectsWorld.bytes(w.root + "/addonkit.lock")
+	var r: Dictionary = await _install(w)
+	check(not r.ok, "rejected")
+	check(r.error.contains("autoload Nope points at res://addons/savekit/nope.gd"), "names the path: " + r.error)
+	check(r.error.contains("Fix \"autoloads\" for savekit in addonkit.cfg"), "says how to fix: " + r.error)
+	check(EffectsWorld.bytes(w.root + "/project.godot") == proj, "project.godot identical")
+	check(EffectsWorld.bytes(w.root + "/addonkit.lock") == lock, "lock identical")
+
+
+func test_unchanged_package_autoload_in_owned_path_checked() -> void:
+	var w := EffectsWorld.world(self, "unchggs")
+	_ggs(w)
+	var first: Dictionary = await _install(w)
+	check(first.ok, "first ok " + str(first.error))
+	var spec := GGS_META.duplicate(true)
+	spec["version"] = "^3.3.0"
+	spec["autoloads"] = {"GGS": EffectsWorld.GGS_PATH, "Comp": "res://ggs/components/c.gd", "Gone": "res://ggs/components/gone.gd"}
+	EffectsWorld.manifest(w, {"ggs": spec})
+	var r: Dictionary = await _install(w)
+	check(not r.ok, "rejected")
+	check(r.error.contains("autoload Gone points at res://ggs/components/gone.gd"), "names the missing one: " + r.error)
+	check(not r.error.contains("autoload Comp"), "the present one passes: " + r.error)
