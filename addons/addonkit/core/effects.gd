@@ -39,9 +39,9 @@ static func path_error(rel: String) -> String:
 	for s in segs:
 		if s == "" or s == "." or s == "..":
 			return "path has an empty, '.' or '..' segment"
-	if segs[0] in RESERVED_FIRST:
+	if segs[0].to_lower() in RESERVED_FIRST:
 		return "path may not be under '%s'" % segs[0]
-	if rel in RESERVED_EXACT:
+	if rel.to_lower() in RESERVED_EXACT:
 		return "path '%s' is reserved" % rel
 	return ""
 
@@ -59,11 +59,14 @@ static func merge(name: String, consumer: Dictionary, declared: Dictionary) -> D
 		if ClassDB.class_exists(an_s) or Engine.has_singleton(an_s):
 			return _fail(out, name, "autoload '%s' collides with a built-in class or singleton" % an_s)
 		if not from_consumer and not p.begins_with("res://"):
-			if path_error(p) != "":
-				return _fail(out, name, "autoload '%s' path '%s': %s" % [an_s, p, path_error(p)])
+			var pe_rel := path_error(p)
+			if pe_rel != "":
+				return _fail(out, name, "autoload '%s' path '%s': %s" % [an_s, p, pe_rel])
 			p = "res://addons/%s/%s" % [name, p]
 		if not p.begins_with("res://"):
 			return _fail(out, name, "autoload '%s' path '%s' must start with res://" % [an_s, p])
+		if _has_dot_segments(p):
+			return _fail(out, name, "autoload '%s' path '%s' has an empty, '.' or '..' segment" % [an_s, p])
 		if p.get_extension() not in AUTOLOAD_EXTS:
 			return _fail(out, name, "autoload '%s' path '%s' must be a .gd, .tscn or .scn file" % [an_s, p])
 		autoloads[an_s] = p
@@ -85,6 +88,8 @@ static func merge(name: String, consumer: Dictionary, declared: Dictionary) -> D
 
 
 static func owns_path(name: String, managed: Array, res_path: String) -> bool:
+	if _has_dot_segments(res_path):
+		return false
 	if res_path.begins_with("res://addons/%s/" % name):
 		return true
 	for m in managed:
@@ -98,3 +103,12 @@ static func _fail(out: Dictionary, name: String, msg: String) -> Dictionary:
 	out.ok = false
 	out.error = "%s: %s" % [name, msg]
 	return out
+
+
+## True when a res:// path has an empty, "." or ".." segment after the scheme.
+static func _has_dot_segments(res_path: String) -> bool:
+	var rest := res_path.trim_prefix("res://")
+	for s in rest.split("/"):
+		if s == "" or s == "." or s == "..":
+			return true
+	return false

@@ -14,7 +14,7 @@ func test_parse_author_sections() -> void:
 
 
 func test_path_error_rules() -> void:
-	for bad in ["", "/etc", "res://x", "a\\b", "c:/x", "a//b", "a/./b", "../x", "addons/x", ".godot/x", ".git", "project.godot", "addonkit.lock", ".gitignore"]:
+	for bad in ["", "/etc", "res://x", "a\\b", "c:/x", "a//b", "a/./b", "../x", "addons/x", ".godot/x", ".git", "project.godot", "addonkit.lock", ".gitignore", "addons", ".import/x", "addonkit.cfg", "export_presets.cfg", "Addons/x", "PROJECT.GODOT", ".GIT", ".Godot/x", "AddonKit.Lock"]:
 		check(Effects.path_error(bad) != "", "rejects '%s'" % bad)
 	for good in ["ggs/components", "ggs/plugin_settings.tres"]:
 		check_eq(Effects.path_error(good), "", "accepts '%s'" % good)
@@ -44,6 +44,9 @@ func test_merge_rejects() -> void:
 		["p", {}, {"autoloads": {"2bad": "a.gd"}}],
 		["p", {}, {"autoloads": {"Node": "a.gd"}}],
 		["p", {}, {"autoloads": {"A": "res://x.png"}}],
+		["p", {}, {"autoloads": {"A": "res://addons/p/../../x.gd"}}],
+		["p", {"autoloads": {"A": "res://addons/p/./a.gd"}}, {}],
+		["p", {"autoloads": {"A": "res://addons//a.gd"}}, {}],
 		["p", {"autoloads": {"A": "m.gd"}}, {}],
 		["p", {}, {"extra_paths": {"a/b": "copy"}}],
 		["p", {}, {"extra_paths": {"../x": "managed"}}],
@@ -60,3 +63,9 @@ func test_owns_path() -> void:
 	check(not Effects.owns_path("ggs", ["ggs/scripts"], "res://ggs/game_settings/a.tres"), "other")
 	check(Effects.owns_path("ggs", [], "res://addons/ggs/x.gd"), "addon dir")
 	check(not Effects.owns_path("ggs", [], "res://addons/ggsx/x.gd"), "sibling prefix")
+
+
+func test_owns_path_rejects_dot_segments() -> void:
+	check(not Effects.owns_path("p", [], "res://addons/p/../../x.gd"), "dotdot")
+	check(not Effects.owns_path("p", ["a"], "res://a/../b"), "dotdot managed")
+	check(not Effects.owns_path("p", [], "res://addons/p//x.gd"), "empty segment")
