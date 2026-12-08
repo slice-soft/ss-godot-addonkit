@@ -1,8 +1,30 @@
+<p align="center">
+  <a href="https://gameforge.abeki.studio/en/#addonkit"><img src="https://raw.githubusercontent.com/slice-soft/ss-godot-addonkit/main/.github/assets/banner.png" alt="addonkit, a dependency manager for Godot addons" width="100%"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/slice-soft/ss-godot-addonkit/actions/workflows/ci.yml"><img src="https://github.com/slice-soft/ss-godot-addonkit/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Godot-4.3%2B-478cbf?logo=godotengine&logoColor=white" alt="Godot 4.3+">
+  <img src="https://img.shields.io/badge/pure-GDScript-355570" alt="Pure GDScript">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/slice-soft/ss-godot-addonkit" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="https://store.godotengine.org/asset/slice-soft/addonkit/">Asset Store</a> ·
+  <a href="https://github.com/slice-soft/ss-godot-addonkit/releases/latest">Download</a> ·
+  <a href="https://gameforge.abeki.studio/en/#addonkit">GameForge</a> ·
+  <a href="https://discord.gg/fBY3phPJzV">Discord</a>
+</p>
+
 # addonkit
 
 addonkit is a dependency manager for Godot addons, written in pure GDScript. It installs addons from GitHub releases or tags, resolves the dependencies those addons declare, and records the exact result in a lockfile. It runs as an editor plugin or headless from the command line.
 
 Status: early (v0). Interfaces may change. Requires Godot 4.3 or newer.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/slice-soft/ss-godot-addonkit/main/.github/assets/dock.gif" alt="The addonkit dock installs ss-gameforge-toast from GitHub and pulls in its dependency ss-gameforge-singleton" width="800">
+</p>
 
 ## Install
 
@@ -171,3 +193,5 @@ Release candidates are cut from the `release` branch (`addonkit-v<version>-rc.N`
 ## License
 
 MIT, see [LICENSE](LICENSE). Keep the copyright notice and license text in copies of addonkit.
+
+*Part of [GameForge](https://gameforge.abeki.studio), open source Godot tools by [Abeki Studio](https://abeki.studio). Built by [SliceSoft](https://slicesoft.dev).*
