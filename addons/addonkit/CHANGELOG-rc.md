@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.2.2-rc.1...addonkit-v0.3.0-rc.1) (2026-12-09)
+
+
+### Features
+
+* **dock:** refresh the table when the editor window gets focus back ([#62](https://github.com/slice-soft/ss-godot-addonkit/issues/62)) ([#64](https://github.com/slice-soft/ss-godot-addonkit/issues/64)) ([d31fedf](https://github.com/slice-soft/ss-godot-addonkit/commit/d31fedfc9ede3338b7206a7f8d55c91c57e98e63))
+
 ## [0.2.2-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.2.1...addonkit-v0.2.2-rc.1) (2026-12-09)
 
 
