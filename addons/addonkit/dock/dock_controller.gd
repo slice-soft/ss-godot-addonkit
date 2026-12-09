@@ -41,6 +41,8 @@ var env_token: Callable = func() -> String: return OS.get_environment("GITHUB_TO
 var _bridge
 var _make_kit: Callable
 var _make_self_updater: Callable
+## The last status() error refresh() saw ("" after a good one).
+var _last_refresh_error := ""
 ## Set by the before_remove hook when it disabled a plugin during this run.
 var _disabled_any := false
 ## The plugins disabled by the before_remove hook in this run, in order.
@@ -97,19 +99,25 @@ func _token() -> String:
 
 
 ## Reloads the table from status(); addonkit itself is never listed. Does
-## nothing while a command runs (the run refreshes when it ends).
-func refresh() -> void:
+## nothing while a command runs (the run refreshes when it ends). quiet (the
+## dock's refresh on focus) logs a status error only when it differs from the
+## last one, so the same broken addonkit.cfg is not logged on every focus.
+func refresh(quiet := false) -> void:
 	if busy:
 		return
-	_refresh(_new_kit())
+	_refresh(_new_kit(), quiet)
 
 
-func _refresh(kit) -> void:
+func _refresh(kit, quiet := false) -> void:
 	var st: Dictionary = kit.status()
 	if not st.get("ok", false):
-		log_line.emit(str(st.get("error", "")), true)
+		var error := str(st.get("error", ""))
+		if not quiet or error != _last_refresh_error:
+			log_line.emit(error, true)
+		_last_refresh_error = error
 		rows_changed.emit([])
 		return
+	_last_refresh_error = ""
 	var rows: Array = []
 	for row in st.get("rows", []):
 		if row.name != SELF_NAME:

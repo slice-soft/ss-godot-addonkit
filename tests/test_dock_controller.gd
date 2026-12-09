@@ -394,6 +394,28 @@ func test_has_token() -> void:
 	check_eq(t.ctl.has_token(), false, "blank env")
 
 
+func test_quiet_refresh_logs_a_repeated_error_once() -> void:
+	var t := _setup("dc_quiet")
+	var fa := FileAccess.open(t.w.root + "/addonkit.cfg", FileAccess.WRITE)
+	fa.store_string("[dependencies\nbroken")
+	fa.close()
+	t.ctl.refresh(true)
+	check_eq(t.logs.size(), 1, "first error logged")
+	t.ctl.refresh(true)
+	check_eq(t.logs.size(), 1, "same error not logged again on a quiet refresh")
+	t.ctl.refresh()
+	check_eq(t.logs.size(), 2, "a manual refresh always logs")
+	KitWorld.manifest(t.w, {})
+	DirAccess.remove_absolute(t.w.root + "/addonkit.cfg")
+	t.ctl.refresh(true)
+	check_eq(t.logs.size(), 2, "a good refresh logs nothing")
+	fa = FileAccess.open(t.w.root + "/addonkit.cfg", FileAccess.WRITE)
+	fa.store_string("[dependencies\nbroken")
+	fa.close()
+	t.ctl.refresh(true)
+	check_eq(t.logs.size(), 3, "the error is logged again after a good refresh")
+
+
 func test_env_token_feeds_kit() -> void:
 	var t := _setup("dc_envtoken")
 	t.ctl.env_token = func() -> String: return " from-env "

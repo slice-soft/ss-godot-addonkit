@@ -88,6 +88,40 @@ func test_table_rows_after_install() -> void:
 	dock.free()
 
 
+func test_focus_in_refreshes_table() -> void:
+	var t := _world("dv_focus")
+	var dock: Control = await _dock(t)
+	check_eq(_rows(dock), [], "empty at first")
+	# Changed outside the dock, as the CLI would.
+	KitWorld.manifest(t.w, {"dialogue": "^1.0.0"})
+	check_eq(_rows(dock), [], "nothing until the editor gets focus")
+	dock.notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	check_eq(_rows(dock), [["dialogue", "^1.0.0", "", "needs install"]], "refreshed on focus")
+	dock.free()
+
+
+func test_focus_in_skipped_while_busy() -> void:
+	var t := _world("dv_focus_busy")
+	var dock: Control = await _dock(t)
+	KitWorld.manifest(t.w, {"dialogue": "^1.0.0"})
+	dock._busy = true
+	dock.notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	check_eq(_rows(dock), [], "no refresh while a command runs")
+	dock._busy = false
+	dock.free()
+
+
+func test_refresh_keeps_selection() -> void:
+	var t: Dictionary = await _installed("dv_keep_sel")
+	var dock: Control = await _dock(t)
+	_select(dock, "event-bus")
+	dock.notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	var sel: TreeItem = (_n(dock, "Table") as Tree).get_selected()
+	check(sel != null and sel.get_text(0) == "event-bus", "selection kept after a refresh")
+	check_eq(_n(dock, "RemoveButton").disabled, false, "row buttons still enabled")
+	dock.free()
+
+
 func test_narrow_dock_wraps_controls() -> void:
 	var t := _world("dv_narrow")
 	var dock: Control = await _dock(t)
