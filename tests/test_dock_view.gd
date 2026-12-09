@@ -88,6 +88,35 @@ func test_table_rows_after_install() -> void:
 	dock.free()
 
 
+func test_narrow_dock_wraps_controls() -> void:
+	var t := _world("dv_narrow")
+	var dock: Control = await _dock(t)
+	var tree: Tree = _n(dock, "Table")
+	dock._on_rows([{"name": "a-very-long-addon-name-that-should-be-clipped",
+		"range": "a-very-long-version-range", "locked": "1.2.3", "state": "installed"}])
+	_n(dock, "SelfUpdateButton").text = "Update to 0.2.0"
+	_n(dock, "SelfUpdateButton").visible = true
+	t.ctl.restart_suggested.emit(PackedStringArray(["dialogue", "event-bus"]))
+	dock.size = Vector2(280, 800)
+	await process_frame
+	await process_frame
+	check(dock.get_combined_minimum_size().x <= 280, "dock minimum width fits 280 px")
+	check(dock.size.x <= 280, "dock can be resized to 280 px")
+	for bar_name in ["Toolbar", "SelfUpdateBar"]:
+		var bar: Control = _n(dock, bar_name)
+		check(bar is HFlowContainer, bar_name + " wraps controls")
+		var first_y: float = bar.get_child(0).position.y
+		var wrapped := false
+		for child in bar.get_children():
+			if child is Control and child.visible:
+				check(child.position.x + child.size.x <= bar.size.x + 0.1, child.name + " fits in " + bar_name)
+				wrapped = wrapped or child.position.y > first_y
+		check(wrapped, bar_name + " uses multiple rows at 280 px")
+	for i in 4:
+		check(tree.is_column_clipping_content(i), "column %d clips long content" % i)
+	dock.free()
+
+
 func test_empty_project_shows_hint() -> void:
 	var t := _world("dv_empty")
 	var dock: Control = await _dock(t)
@@ -274,18 +303,18 @@ func test_self_update_button_flow() -> void:
 		func(_token: String): return SelfWorld.make(sw, sw.f))
 	var t := {"ctl": ctl, "bridge": bridge}
 	var dock: Control = await _dock(t)
-	var bar: HBoxContainer = _n(dock, "SelfUpdateBar")
-	check(bar is HBoxContainer, "SelfUpdateBar is an HBoxContainer")
+	var bar: HFlowContainer = _n(dock, "SelfUpdateBar")
+	check(bar is HFlowContainer, "SelfUpdateBar is an HFlowContainer")
 	check_eq(_n(dock, "VersionLabel").text, "addonkit 0.1.0", "version label")
 	var check_btn: Button = _n(dock, "CheckSelfButton")
-	check_eq(check_btn.text, "Check for addonkit updates", "check button text")
+	check_eq(check_btn.text, "Check updates", "check button text")
 	var up: Button = _n(dock, "SelfUpdateButton")
 	check_eq(up.visible, false, "update button hidden at first")
 	check_eq(sw.f.calls, [] as Array[String], "no network call on startup")
 	check_btn.pressed.emit()
 	await _wait(t)
 	check_eq(up.visible, true, "update button shown when a newer release exists")
-	check_eq(up.text, "Update addonkit to 0.2.0", "update button text")
+	check_eq(up.text, "Update to 0.2.0", "update button text")
 	check(_n(dock, "Log").get_parsed_text().contains("addonkit 0.2.0 is available"), "check logged")
 	up.pressed.emit()
 	await process_frame
@@ -328,7 +357,7 @@ func test_token_button_and_dialog() -> void:
 	var btn: Button = _n(dock, "TokenButton")
 	check(btn is Button, "TokenButton is a Button")
 	check_eq(btn.get_parent().name, StringName("SelfUpdateBar"), "TokenButton sits in the footer")
-	check_eq(btn.text, "GitHub token: not set", "not set at first")
+	check_eq(btn.text, "Token: not set", "not set at first")
 	var dlg: ConfirmationDialog = _n(dock, "TokenDialog")
 	check(dlg is ConfirmationDialog, "TokenDialog is a ConfirmationDialog")
 	check_eq(dlg.ok_button_text, "Save", "OK says Save")
@@ -353,14 +382,14 @@ func test_token_button_and_dialog() -> void:
 	edit.text = "  ghp_abc  "
 	dlg.confirmed.emit()
 	check_eq(t.bridge.token, "ghp_abc", "confirm saves through the bridge")
-	check_eq(btn.text, "GitHub token: set", "button shows set")
+	check_eq(btn.text, "Token: set", "button shows set")
 	check(not _n(dock, "Log").get_parsed_text().contains("ghp_abc"), "token never logged")
 	btn.pressed.emit()
 	await process_frame
 	check_eq(edit.text, "", "reopening empties TokenEdit")
 	dlg.confirmed.emit()
 	check_eq(t.bridge.token, "", "empty confirm clears")
-	check_eq(btn.text, "GitHub token: not set", "button shows not set")
+	check_eq(btn.text, "Token: not set", "button shows not set")
 	dlg.hide()
 	dock.free()
 
@@ -370,7 +399,7 @@ func test_token_button_set_at_start() -> void:
 	t.ctl.env_token = func() -> String: return ""
 	t.bridge.token = "tok"
 	var dock: Control = await _dock(t)
-	check_eq(_n(dock, "TokenButton").text, "GitHub token: set", "set from the start")
+	check_eq(_n(dock, "TokenButton").text, "Token: set", "set from the start")
 	dock.free()
 
 
@@ -380,7 +409,7 @@ func test_include_rc_check_and_dialog() -> void:
 	var box: CheckBox = _n(dock, "IncludeRcCheck")
 	check(box is CheckBox, "IncludeRcCheck is a CheckBox")
 	check_eq(box.get_parent().name, StringName("SelfUpdateBar"), "IncludeRcCheck sits in the footer")
-	check_eq(box.text, "Include release candidates", "text")
+	check_eq(box.text, "Include RCs", "text")
 	check_eq(box.button_pressed, false, "off by default")
 	var dlg: ConfirmationDialog = _n(dock, "IncludeRcDialog")
 	check(dlg is ConfirmationDialog, "IncludeRcDialog is a ConfirmationDialog")
