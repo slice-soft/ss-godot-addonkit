@@ -9,13 +9,13 @@ const ROOT := "<root>"
 const HINT := "No addons yet. Use Add to install one from GitHub."
 const REMOVE_TEXT := "Remove %s? Its folder res://addons/%s and any dependencies nothing else needs will be deleted."
 const RESTART_TEXT := "Restart the editor to load the new version of: %s"
-const CHECK_SELF_TEXT := "Check for addonkit updates"
-const SELF_UPDATE_TEXT := "Update addonkit to %s"
-const TOKEN_SET_TEXT := "GitHub token: set"
-const TOKEN_UNSET_TEXT := "GitHub token: not set"
+const CHECK_SELF_TEXT := "Check updates"
+const SELF_UPDATE_TEXT := "Update to %s"
+const TOKEN_SET_TEXT := "Token: set"
+const TOKEN_UNSET_TEXT := "Token: not set"
 const TOKEN_HELP := "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. It needs no permissions: create a classic token with no scopes selected. It is stored in Editor Settings on this computer, never in the project."
 const TOKEN_URL := "https://github.com/settings/tokens/new?description=addonkit&scopes="
-const INCLUDE_RC_TEXT := "Include release candidates"
+const INCLUDE_RC_TEXT := "Include RCs"
 const INCLUDE_RC_WARNING := "Release candidates are previews of the next addonkit version. They are tested less than stable releases and may break the dock. Include them in updates?"
 const SELF_DIALOG_TEXT := "Update addonkit from %s to %s? Its folder res://addons/addonkit is replaced (addonkit.cfg and addonkit.lock are not touched); restart the editor afterwards."
 
@@ -102,7 +102,7 @@ static func build_why_tree(tree: Tree, paths: PackedStringArray) -> void:
 # --- building -----------------------------------------------------------------
 
 func _build() -> void:
-	var toolbar := HBoxContainer.new()
+	var toolbar := HFlowContainer.new()
 	toolbar.name = "Toolbar"
 	add_child(toolbar)
 	_toolbar_buttons = [
@@ -123,6 +123,9 @@ func _build() -> void:
 	_table.custom_minimum_size = Vector2(0, 140)
 	for i in 4:
 		_table.set_column_title(i, ["Name", "Range", "Locked", "Status"][i])
+		_table.set_column_expand(i, true)
+		_table.set_column_custom_minimum_width(i, 40)
+		_table.set_column_clip_content(i, true)
 	_table.item_selected.connect(_update_buttons)
 	_table.nothing_selected.connect(_on_nothing_selected)
 	add_child(_table)
@@ -184,12 +187,11 @@ func _build() -> void:
 ## Footer: the installed addonkit version and its self-update (no network call
 ## until the check button is pressed).
 func _build_self_update_bar() -> void:
-	var bar := HBoxContainer.new()
+	var bar := HFlowContainer.new()
 	bar.name = "SelfUpdateBar"
 	add_child(bar)
 	_version_label = Label.new()
 	_version_label.name = "VersionLabel"
-	_version_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_version_label)
 	_show_version("")
 	_check_self_button = _button(bar, "CheckSelfButton", CHECK_SELF_TEXT, "Look for a newer addonkit release on GitHub.", _on_check_self)
@@ -206,7 +208,7 @@ func _build_self_update_bar() -> void:
 
 ## The footer's release-candidate opt-in. Turning it on asks first (with a
 ## warning); turning it off does not.
-func _build_include_rc(bar: HBoxContainer) -> void:
+func _build_include_rc(bar: HFlowContainer) -> void:
 	_include_rc_check = CheckBox.new()
 	_include_rc_check.name = "IncludeRcCheck"
 	_include_rc_check.text = INCLUDE_RC_TEXT
@@ -224,7 +226,7 @@ func _build_include_rc(bar: HBoxContainer) -> void:
 
 ## The footer's token button and its dialog (explanation, link to create a
 ## token, secret field). The value only goes to the controller, never the log.
-func _build_token(bar: HBoxContainer) -> void:
+func _build_token(bar: HFlowContainer) -> void:
 	_token_button = _button(bar, "TokenButton", TOKEN_UNSET_TEXT, "Set the GitHub token addonkit uses for GitHub API calls.", _on_token)
 	_token_dialog = ConfirmationDialog.new()
 	_token_dialog.name = "TokenDialog"

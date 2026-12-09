@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.2.0...addonkit-v0.2.1-rc.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dock:** let the Addons dock shrink to the default dock width ([#44](https://github.com/slice-soft/ss-godot-addonkit/issues/44)) ([#46](https://github.com/slice-soft/ss-godot-addonkit/issues/46)) ([f1e3b2c](https://github.com/slice-soft/ss-godot-addonkit/commit/f1e3b2cc052daf9d26f5261a66e0f36869c6f71b))
+
 ## [0.2.0-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.1.0...addonkit-v0.2.0-rc.1) (2026-12-05)
 
 
