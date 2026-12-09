@@ -43,6 +43,12 @@ func scan() -> void:
 	await Engine.get_main_loop().process_frame
 
 
+## Not awaited by the caller; counts as a scan.
+func request_scan() -> void:
+	calls.append(["request_scan", []])
+	scans += 1
+
+
 func is_plugin_enabled(name: String) -> bool:
 	calls.append(["is_plugin_enabled", [name]])
 	return enabled.get(name, false)

@@ -362,7 +362,10 @@ func test_controller_apply() -> void:
 	check_eq(t.bridge.restarts, 0, "never restarts on its own")
 	check_eq(t.busy, [true, false], "busy on then off")
 	check_eq(t.logs, [["addonkit updated to 0.2.0. Restart the editor to load it.", false]], "logged")
+	check_eq(t.bridge.scans, 0, "the rescan is not awaited (it may reload addonkit's own scripts)")
+	await process_frame
 	check_eq(t.bridge.scans, 1, "editor rescanned after the update")
+	check_eq(t.bridge.calls.back(), ["request_scan", []], "the rescan is requested, not awaited")
 
 
 func test_controller_apply_failure() -> void:
