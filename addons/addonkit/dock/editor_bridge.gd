@@ -82,6 +82,14 @@ func scan() -> void:
 	await race.wait()
 
 
+## Starts a filesystem scan without waiting for it (for when the scan may
+## reload the caller's own scripts).
+func request_scan() -> void:
+	var fs := EditorInterface.get_resource_filesystem()
+	if not fs.is_scanning():
+		fs.scan()
+
+
 func is_plugin_enabled(name: String) -> bool:
 	return EditorInterface.is_plugin_enabled(name)
 
