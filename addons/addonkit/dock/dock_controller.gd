@@ -25,7 +25,7 @@ const Semver = preload("res://addons/addonkit/core/semver.gd")
 const Installer = preload("res://addons/addonkit/core/installer.gd")
 
 const SELF_NAME := "addonkit"
-const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check for addonkit updates\" in the dock footer."
+const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check updates\" in the dock footer."
 const NO_SELF_UPDATER := "addonkit self-update is not available here."
 const DISABLED_WARNING := "Some plugins may have been disabled; check Project Settings > Plugins."
 const LISTED_ERROR := "addonkit is listed in addonkit.cfg or addonkit.lock; remove that entry by hand. addonkit updates itself from the dock footer, not through the lock."
