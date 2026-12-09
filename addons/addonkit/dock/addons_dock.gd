@@ -317,11 +317,15 @@ func _on_log(text: String, is_error: bool) -> void:
 
 
 func _on_rows(rows: Array) -> void:
+	var selected := _selected_name()
 	_table.clear()
 	var top := _table.create_item()
+	var reselect: TreeItem = null
 	for row in rows:
 		var item := _table.create_item(top)
 		item.set_text(0, str(row.name))
+		if selected != "" and str(row.name) == selected:
+			reselect = item
 		var by: PackedStringArray = row.get("requested_by", PackedStringArray())
 		var range_text := str(row.get("range", ""))
 		if range_text == "" and not by.is_empty():
@@ -329,6 +333,9 @@ func _on_rows(rows: Array) -> void:
 		item.set_text(1, range_text)
 		item.set_text(2, str(row.get("locked", "")))
 		item.set_text(3, str(row.get("state", "")))
+	# A refresh keeps the selected addon selected while it is still listed.
+	if reselect != null:
+		reselect.select(0)
 	_hint.visible = rows.is_empty() and not _had_error
 	_update_buttons()
 
@@ -356,6 +363,20 @@ func _refresh() -> void:
 		return
 	_had_error = false
 	_ctl.refresh()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_refresh_on_focus()
+
+
+## Follows changes made outside the dock (the CLI in a terminal, a hand-edited
+## addonkit.cfg, a git pull) when the editor window gets focus back. status()
+## is offline and writes nothing; skipped while a command runs.
+func _refresh_on_focus() -> void:
+	if _ctl == null or _busy or not is_inside_tree():
+		return
+	_ctl.refresh(true)
 
 
 func _on_install() -> void:
