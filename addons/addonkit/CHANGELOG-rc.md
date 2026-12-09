@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.2.1...addonkit-v0.2.2-rc.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dock:** do not leave the dock busy after a self-update ([#60](https://github.com/slice-soft/ss-godot-addonkit/issues/60)) ([#61](https://github.com/slice-soft/ss-godot-addonkit/issues/61)) ([ba1b934](https://github.com/slice-soft/ss-godot-addonkit/commit/ba1b93481389681792c3eb2e8dae75c7669de1c2))
+
 ## [0.2.1-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.2.0...addonkit-v0.2.1-rc.1) (2026-12-09)
 
 
