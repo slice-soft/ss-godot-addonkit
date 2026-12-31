@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.0-rc.2](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.3.0-rc.1...addonkit-v0.3.0-rc.2) (2026-12-31)
+
+
+### Features
+
+* **dock:** share installs of public addons, off by default ([#22](https://github.com/slice-soft/ss-godot-addonkit/issues/22)) ([#69](https://github.com/slice-soft/ss-godot-addonkit/issues/69)) ([8c5e742](https://github.com/slice-soft/ss-godot-addonkit/commit/8c5e7426414130a2d238ab849d21e98486bdf72f))
+* install addons from private GitHub repositories ([#3](https://github.com/slice-soft/ss-godot-addonkit/issues/3)) ([#66](https://github.com/slice-soft/ss-godot-addonkit/issues/66)) ([5b88429](https://github.com/slice-soft/ss-godot-addonkit/commit/5b88429d773e68a92ceb66f33eb151c92cbfef6a))
+* install addons from registries on any https server ([#3](https://github.com/slice-soft/ss-godot-addonkit/issues/3)) ([#67](https://github.com/slice-soft/ss-godot-addonkit/issues/67)) ([4e8807e](https://github.com/slice-soft/ss-godot-addonkit/commit/4e8807ee7bca5ce93633b279d04ad82d347c05b9))
+
 ## [0.3.0-rc.1](https://github.com/slice-soft/ss-godot-addonkit/compare/addonkit-v0.2.2-rc.1...addonkit-v0.3.0-rc.1) (2026-12-09)
 
 
