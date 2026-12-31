@@ -4,6 +4,8 @@ extends RefCounted
 ## tests/fake_bridge.gd instead). Only this file and plugin.gd touch the editor.
 
 const TOKEN_SETTING := "addonkit/github_token"
+## Registry credentials, as text (core/credentials.gd).
+const REGISTRY_TOKENS_SETTING := "addonkit/registry_tokens"
 ## Whether addonkit's self-update offers release candidates (default false).
 const INCLUDE_RC_SETTING := "addonkit/self_update_include_rc"
 ## Longest scan() waits for the filesystem before giving up.
@@ -56,6 +58,18 @@ func get_token() -> String:
 ## Stores the GitHub token in Editor Settings ("" clears it).
 func set_token(token: String) -> void:
 	EditorInterface.get_editor_settings().set_setting(TOKEN_SETTING, token)
+
+
+## The registry credentials from Editor Settings, "" when unset.
+func get_registry_tokens() -> String:
+	var es := EditorInterface.get_editor_settings()
+	if not es.has_setting(REGISTRY_TOKENS_SETTING):
+		return ""
+	return str(es.get_setting(REGISTRY_TOKENS_SETTING))
+
+
+func set_registry_tokens(text: String) -> void:
+	EditorInterface.get_editor_settings().set_setting(REGISTRY_TOKENS_SETTING, text)
 
 
 ## True when the self-update should offer release candidates; false when unset.

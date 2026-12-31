@@ -35,7 +35,7 @@ func test_parse_unknown_command_errors() -> void:
 func test_parse_add_missing_source_errors() -> void:
 	var r := _p(["add", "foo"])
 	check(not r["ok"], "add without source fails")
-	check(str(r["error"]).contains("add <name> <github:owner/repo>"), "names add usage")
+	check(str(r["error"]).contains("add <name> <source>"), "names add usage")
 
 
 func test_parse_flag_errors() -> void:

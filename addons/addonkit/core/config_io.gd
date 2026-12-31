@@ -3,6 +3,9 @@ extends RefCounted
 ## section of plugin.cfg. All functions are static; load with preload().
 
 const Effects = preload("res://addons/addonkit/core/effects.gd")
+const Credentials = preload("res://addons/addonkit/core/credentials.gd")
+
+const SOURCE_FORMS := "github:<owner>/<repo> or registry:https://<host>/<folder>"
 
 const MANIFEST := "res://addonkit.cfg"
 const LOCKFILE := "res://addonkit.lock"
@@ -15,13 +18,23 @@ const OPTIONAL_KEYS := ["tag_prefix", "path", "asset"]
 const EFFECT_KEYS := ["autoloads", "extra_paths"]
 
 
+## {ok, kind: "github", owner, repo} or {ok, kind: "registry", base} (the folder's
+## url, without a trailing "/").
 static func parse_source(s: String) -> Dictionary:
+	if s.begins_with("registry:"):
+		var base := s.substr("registry:".length()).trim_suffix("/")
+		if Credentials.host_of(base) == "" or Effects.has_dot_segments(base.trim_prefix("https://")):
+			return {"ok": false}
+		for c in ["?", "#", "\\", " ", "\t", "\n", "\r"]:
+			if base.contains(c):
+				return {"ok": false}
+		return {"ok": true, "kind": "registry", "base": base}
 	if not s.begins_with("github:"):
 		return {"ok": false}
 	var parts := s.substr("github:".length()).split("/")
 	if parts.size() != 2 or parts[0] == "" or parts[1] == "":
 		return {"ok": false}
-	return {"ok": true, "owner": parts[0], "repo": parts[1]}
+	return {"ok": true, "kind": "github", "owner": parts[0], "repo": parts[1]}
 
 
 static func read_deps(path: String) -> Dictionary:
@@ -56,7 +69,7 @@ static func _deps_from_cfg(cfg: ConfigFile, where: String) -> Dictionary:
 			return _deps_result(false, {}, "%s: dependency '%s' must be a dictionary with a \"source\"" % [where, key])
 		var src = value.get("source", "")
 		if typeof(src) != TYPE_STRING or not parse_source(src).ok:
-			return _deps_result(false, {}, "%s: dependency '%s' needs source=\"github:<owner>/<repo>\" (got %s)" % [where, key, var_to_str(src)])
+			return _deps_result(false, {}, "%s: dependency '%s' needs source=\"github:<owner>/<repo>\" or \"registry:https://<host>/<folder>\" (got %s)" % [where, key, var_to_str(src)])
 		var dep := {"source": src, "version": "*", "tag_prefix": "", "path": "", "asset": ""}
 		if value.has("version"):
 			dep["version"] = str(value["version"])
