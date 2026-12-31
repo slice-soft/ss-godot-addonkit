@@ -158,6 +158,26 @@ A lock entry can also carry `autoloads` (what addonkit registered), `files` (its
 
 Upgrading from 0.1.0: consumer metadata in `addonkit.cfg` applies on the next `install`. The author metadata of an addon locked under 0.1.0 is picked up on the next `update <name>`.
 
+## Sharing installs
+
+Off by default. After your first install from the dock, addonkit asks once whether you want to share your installs, so that we know which addons people use. If you do not answer, or say no, nothing is sent. Turn it on or off at any time with **Share installs** in the dock footer (`addonkit/share_installs` in Editor Settings).
+
+When it is on, each install or update made from the dock sends this and nothing else, and the dock log shows it:
+
+```json
+{
+	"addonkit": "0.3.0",
+	"godot": "4.7.2",
+	"installs": [{"addon": "my-addon", "source": "github:owner/repo", "version": "1.2.0"}]
+}
+```
+
+- Only addons from public GitHub repositories. Private repositories and registries are never included.
+- No project name, path, user or device identifier.
+- The service, `telemetry.abeki.studio`, keeps totals per day: how many installs each version had, not who made them. Your address is used only for a one-minute limit against abuse, and is not stored. The totals are [public](https://telemetry.abeki.studio/stats).
+- If the service is slow or down, your install is not affected.
+- The CLI never sends anything, so neither does your CI.
+
 ## Download cache
 
 Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project user data folder, keyed by the project name), so each version is downloaded once. A cached zip that is corrupt is downloaded again. After every `install`, `add`, `update` or `remove` that writes the lock, the cache is pruned to the archives `addonkit.lock` references. `outdated` downloads no archive.

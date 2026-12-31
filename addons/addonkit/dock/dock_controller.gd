@@ -4,7 +4,7 @@ extends RefCounted
 ##
 ## Bridge contract (duck-typed; dock/editor_bridge.gd in the editor, a fake in
 ## tests): get_token() -> String, set_token(token), get_include_rc() -> bool,
-## set_include_rc(on), scan() (awaitable),
+## set_include_rc(on), get_share() -> "ask" | "yes" | "no", set_share(value), scan() (awaitable),
 ## is_plugin_enabled(name), set_plugin_enabled(name, on), restart_editor(),
 ## get_autoloads() -> {name: value}, add_autoload(name, path),
 ## remove_autoload(name), set_autoload_raw(name, value).
@@ -20,10 +20,14 @@ signal busy_changed(busy: bool)
 signal log_line(text: String, is_error: bool)
 signal rows_changed(rows: Array)
 signal restart_suggested(names: PackedStringArray)
+## After the first install that could be shared, while the user has not chosen.
+signal share_question()
 
 const Semver = preload("res://addons/addonkit/core/semver.gd")
 const Installer = preload("res://addons/addonkit/core/installer.gd")
 const Credentials = preload("res://addons/addonkit/core/credentials.gd")
+
+const InstallShare = preload("res://addons/addonkit/dock/install_share.gd")
 
 const SELF_NAME := "addonkit"
 const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check updates\" in the dock footer."
@@ -42,6 +46,7 @@ var env_token: Callable = func() -> String: return OS.get_environment("GITHUB_TO
 var _bridge
 var _make_kit: Callable
 var _make_self_updater: Callable
+var _send_report: Callable
 ## The last status() error refresh() saw ("" after a good one).
 var _last_refresh_error := ""
 ## Set by the before_remove hook when it disabled a plugin during this run.
@@ -56,8 +61,10 @@ var _plan: Dictionary = {"set": {}, "remove": PackedStringArray(), "want": [], "
 
 ## make_kit.call(token: String) returns a facade (core/addonkit.gd) instance;
 ## make_self_updater.call(token: String), when given, a dock/self_update.gd
-## instance for addonkit's own update.
-func _init(bridge, make_kit: Callable, make_self_updater: Callable = Callable()) -> void:
+## instance for addonkit's own update; send_report.call(body: Dictionary), when
+## given, sends a report of shared installs without waiting for it.
+func _init(bridge, make_kit: Callable, make_self_updater: Callable = Callable(), send_report: Callable = Callable()) -> void:
+	_send_report = send_report
 	_bridge = bridge
 	_make_kit = make_kit
 	_make_self_updater = make_self_updater
@@ -119,6 +126,31 @@ func include_rc() -> bool:
 func set_include_rc(on: bool) -> void:
 	_bridge.set_include_rc(on)
 	log_line.emit("Release candidates included in addonkit updates." if on else "Only stable addonkit releases are offered.", false)
+
+
+## True when the user chose to share installs of public addons.
+func shares_installs() -> bool:
+	return _bridge.get_share() == "yes"
+
+
+func set_share_installs(on: bool) -> void:
+	_bridge.set_share("yes" if on else "no")
+	log_line.emit("Installs of public addons are shared from now on. Thank you!" if on else "Installs are not shared.", false)
+
+
+## Sends what a run installed when the user turned it on; otherwise asks once,
+## and that first run is never sent.
+func _share(installed: Array) -> void:
+	if not _send_report.is_valid() or _bridge.get_share() == "no":
+		return
+	var body := InstallShare.report(installed, self_version())
+	if body.is_empty():
+		return
+	if _bridge.get_share() != "yes":
+		share_question.emit()
+		return
+	log_line.emit("Shared: " + ", ".join(body.installs.map(func(i): return "%s %s" % [i.addon, i.version])), false)
+	_send_report.call(body)
 
 
 func _token() -> String:
@@ -216,6 +248,8 @@ func run(cmd: String, args: Array = []) -> Dictionary:
 	_refresh(kit)
 	busy = false
 	busy_changed.emit(false)
+	if r.get("ok", false):
+		_share(r.get("installed", []))
 	return r
 
 
