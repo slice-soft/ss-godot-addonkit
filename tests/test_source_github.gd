@@ -140,3 +140,37 @@ func test_download_non_404_error_not_masked() -> void:
 	var res: Dictionary = await src.download_url("gut", {"source": SRC}, "v1.0.0")
 	check(not res.ok, "403 is error")
 	check(res.error.begins_with("gut: "), "names addon")
+
+
+func test_download_private_repo_uses_api_urls() -> void:
+	var f := FakeFetcher.new()
+	f.token = true
+	var repo := API.trim_suffix("/")
+	f.routes[repo] = {"status": 200, "data": {"private": true}}
+	f.routes[API + "releases/tags/v1.0.0"] = {"status": 200, "data": {"assets": [
+		{"name": "gut.zip", "url": API + "releases/assets/7", "browser_download_url": "https://x/gut.zip"}]}}
+	var src := SourceGithub.new(f)
+	var res: Dictionary = await src.download_url("gut", {"source": SRC}, "v1.0.0")
+	check_eq(res.url, API + "releases/assets/7", "asset through the api")
+	var res2: Dictionary = await src.download_url("gut", {"source": SRC}, "v2.0.0")
+	check_eq(res2.url, API + "zipball/refs/tags/v2.0.0", "archive through the api")
+	check_eq(f.calls.count(repo), 1, "visibility asked once per repo")
+
+
+func test_download_public_repo_same_url_with_token() -> void:
+	var f := FakeFetcher.new()
+	var src := SourceGithub.new(f)
+	var plain: Dictionary = await src.download_url("gut", {"source": SRC}, "v1.0.0")
+	check_eq(f.calls.size(), 1, "no visibility call without a token")
+	f.token = true
+	f.routes[API.trim_suffix("/")] = {"status": 200, "data": {"private": false}}
+	var with_token: Dictionary = await SourceGithub.new(f).download_url("gut", {"source": SRC}, "v1.0.0")
+	check_eq(with_token.url, plain.url, "a token does not change the lock of a public repo")
+
+
+func test_download_visibility_error_not_masked() -> void:
+	var f := FakeFetcher.new()
+	f.token = true
+	f.routes[API.trim_suffix("/")] = {"status": 403}
+	var res: Dictionary = await SourceGithub.new(f).download_url("gut", {"source": SRC}, "v1.0.0")
+	check(not res.ok and res.error.begins_with("gut: "), "error names addon")

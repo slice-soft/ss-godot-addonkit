@@ -1,15 +1,19 @@
 extends "res://addons/addonkit/core/fetcher.gd"
 ## Real fetcher backed by HTTPRequest. Only https:// urls are fetched.
-## The GitHub token is attached only by get_json, and only when the url
-## literally starts with https://api.github.com/ (a plain prefix check, no url
-## parsing, so tricks such as "?@host" or "user@host" can never redirect it).
-## get_bytes never sends the token: downloads (codeload, release assets) do not
-## need it, and HTTPRequest replays headers across redirects.
+## The GitHub token is attached only when the url literally starts with
+## https://api.github.com/ (a plain prefix check, no url parsing, so tricks such
+## as "?@host" or "user@host" can never redirect it). Public downloads (codeload,
+## browser urls) never carry it. A private repo is downloaded through the API,
+## which answers with a redirect to a signed url on another host. HTTPRequest
+## replays headers across redirects, so get_bytes follows those itself and
+## leaves the token out as soon as a hop is not the API.
 
 const API_PREFIX := "https://api.github.com/"
 ## API calls are small; downloads can be large archives on slow links.
 const JSON_TIMEOUT := 60.0
 const BYTES_TIMEOUT := 600.0
+const MAX_REDIRECTS := 8
+const REDIRECTS := [301, 302, 303, 307, 308]
 
 var _parent: Node
 var _token: String
@@ -18,6 +22,10 @@ var _token: String
 func _init(parent: Node, token: String = "") -> void:
 	_parent = parent
 	_token = token
+
+
+func has_token() -> bool:
+	return _token != ""
 
 
 static func _is_api(url: String) -> bool:
@@ -33,8 +41,15 @@ static func _json_headers(url: String, token: String) -> PackedStringArray:
 	return headers
 
 
-static func _bytes_headers(_url: String) -> PackedStringArray:
-	return PackedStringArray(["User-Agent: addonkit"])
+## A release asset is only served as a file when asked for octet-stream; the
+## zipball endpoint rejects that type (415) and wants the usual API one.
+static func _bytes_headers(url: String, token: String) -> PackedStringArray:
+	var headers := PackedStringArray(["User-Agent: addonkit"])
+	if _is_api(url):
+		headers.append("Accept: application/octet-stream" if url.contains("/releases/assets/") else "Accept: application/vnd.github+json")
+		if token != "":
+			headers.append("Authorization: Bearer " + token)
+	return headers
 
 
 static func _https_error(url: String) -> String:
@@ -45,7 +60,9 @@ static func _https_error(url: String) -> String:
 
 static func _error_for(status: int, url: String) -> String:
 	if _is_api(url) and (status == 403 or status == 429):
-		return "%s returned %d: GitHub API rate limit hit (or access denied). Set the addonkit/github_token editor setting (Editor Settings) or the GITHUB_TOKEN environment variable to raise the limit, then re-run. Create one at https://github.com/settings/tokens/new?description=addonkit&scopes= (no scopes needed)." % [url, status]
+		return "%s returned %d: GitHub API rate limit hit (or access denied). Set the addonkit/github_token editor setting (Editor Settings) or the GITHUB_TOKEN environment variable to raise the limit, then re-run. Create one at https://github.com/settings/tokens/new?description=addonkit&scopes= (no scopes needed). A private repository needs a token that can read it." % [url, status]
+	if _is_api(url) and status == 404:
+		return "%s returned 404: not found. If the repository is private, set a GitHub token that can read it (fine-grained with Contents: read, or classic with the repo scope) in the addonkit/github_token editor setting or the GITHUB_TOKEN environment variable." % url
 	return "%s returned %d" % [url, status]
 
 
@@ -73,10 +90,12 @@ static func _result_error(result: int, url: String, timeout: float) -> String:
 	return "%s failed (HTTPRequest result %d)" % [url, result]
 
 
-func _request(url: String, headers: PackedStringArray, timeout: float) -> Dictionary:
+## With max_redirects 0 a redirect comes back as it is (ok false, its status and
+## headers), for the caller to follow.
+func _request(url: String, headers: PackedStringArray, timeout: float, max_redirects: int = MAX_REDIRECTS) -> Dictionary:
 	var out := {"ok": false, "status": 0, "headers": {}, "body": PackedByteArray(), "error": ""}
 	var req := HTTPRequest.new()
-	req.max_redirects = 8
+	req.max_redirects = max_redirects
 	req.timeout = timeout
 	_parent.add_child(req)
 	var err := req.request(url, headers)
@@ -88,7 +107,8 @@ func _request(url: String, headers: PackedStringArray, timeout: float) -> Dictio
 	req.queue_free()
 	var result: int = res[0]
 	var status: int = res[1]
-	if result != HTTPRequest.RESULT_SUCCESS:
+	var unfollowed := max_redirects == 0 and result == HTTPRequest.RESULT_REDIRECT_LIMIT_REACHED
+	if result != HTTPRequest.RESULT_SUCCESS and not unfollowed:
 		out.error = _result_error(result, url, timeout)
 		return out
 	var got := {}
@@ -127,5 +147,20 @@ func get_bytes(url: String) -> Dictionary:
 	var bad := _https_error(url)
 	if bad != "":
 		return {"ok": false, "status": 0, "bytes": PackedByteArray(), "error": bad}
-	var r: Dictionary = await _request(url, _bytes_headers(url), BYTES_TIMEOUT)
-	return {"ok": r.ok, "status": r.status, "bytes": r.body, "error": r.error}
+	var at := url
+	var r: Dictionary
+	for hop in MAX_REDIRECTS + 1:
+		if not _is_api(at):
+			r = await _request(at, _bytes_headers(at, ""), BYTES_TIMEOUT)
+			break
+		r = await _request(at, _bytes_headers(at, _token), BYTES_TIMEOUT, 0)
+		if r.ok or not (r.status in REDIRECTS):
+			break
+		at = str(r.headers.get("location", ""))
+		if not at.begins_with("https://"):
+			return {"ok": false, "status": r.status, "bytes": PackedByteArray(), "error": "%s redirected to an address that is not https://" % url}
+	var error: String = r.error
+	if at != url and error != "":
+		# The signed url gives access to the file: name the original one instead.
+		error = error.replace(at, url)
+	return {"ok": r.ok, "status": r.status, "bytes": r.body if r.ok else PackedByteArray(), "error": error}

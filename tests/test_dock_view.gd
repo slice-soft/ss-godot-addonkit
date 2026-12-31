@@ -405,7 +405,7 @@ func test_token_button_and_dialog() -> void:
 	check_eq(edit.placeholder_text, "ghp_\u2026 (leave empty to clear)", "placeholder")
 	var found := false
 	for l in dlg.find_children("*", "Label", true, false):
-		if (l as Label).text == "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. It needs no permissions: create a classic token with no scopes selected. It is stored in Editor Settings on this computer, never in the project.":
+		if (l as Label).text == "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. For that it needs no permissions: create a classic token with no scopes selected. To install from private repositories, use a token that can read them (fine-grained with Contents: read, or classic with the repo scope). It is stored in Editor Settings on this computer, never in the project.":
 			found = true
 			check((l as Label).autowrap_mode != TextServer.AUTOWRAP_OFF, "explanation wraps")
 	check(found, "explanation label")

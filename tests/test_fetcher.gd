@@ -7,6 +7,10 @@ const FakeFetcher = preload("res://tests/fake_fetcher.gd")
 const API := "https://api.github.com/repos/o/r/releases"
 const CODELOAD := "https://codeload.github.com/o/r/zip/refs/tags/v1.0.0"
 
+const ZIPBALL := "https://api.github.com/repos/o/r/zipball/refs/tags/v1.0.0"
+const API_ASSET := "https://api.github.com/repos/o/r/releases/assets/7"
+const SIGNED := "https://codeload.github.com/o/r/legacy.zip/refs/tags/v1.0.0?token=secret"
+
 ## Urls that must never carry the token: every one either is not https or does
 ## not literally start with https://api.github.com/.
 const NO_TOKEN_URLS := [
@@ -30,12 +34,17 @@ const NO_TOKEN_URLS := [
 class CaptureFetcher:
 	extends "res://addons/addonkit/core/http_fetcher.gd"
 	var sent: Array = []
+	var answers: Dictionary = {} # url -> {status, headers}
 
 	func _init(token: String) -> void:
 		super._init(null, token)
 
-	func _request(url: String, headers: PackedStringArray, timeout: float) -> Dictionary:
-		sent.append({"url": url, "headers": headers, "timeout": timeout})
+	func _request(url: String, headers: PackedStringArray, timeout: float, max_redirects: int = MAX_REDIRECTS) -> Dictionary:
+		sent.append({"url": url, "headers": headers, "timeout": timeout, "max_redirects": max_redirects})
+		if answers.has(url):
+			var a: Dictionary = answers[url]
+			var good: bool = a.status < 300
+			return {"ok": good, "status": a.status, "headers": a.get("headers", {}), "body": "body".to_utf8_buffer(), "error": "" if good else _error_for(a.status, url)}
 		return {"ok": true, "status": 200, "headers": {}, "body": "{}".to_utf8_buffer(), "error": ""}
 
 
@@ -106,17 +115,60 @@ func test_get_json_sends_token_only_to_api_prefix() -> void:
 			check(not _has_prefix(s.headers, "Authorization"), "get_json sends no token to " + u)
 
 
-func test_get_bytes_never_sends_token() -> void:
+func test_get_bytes_sends_token_only_to_api_prefix() -> void:
 	var f := CaptureFetcher.new("tok")
-	for u in [API, CODELOAD] + NO_TOKEN_URLS:
+	for u in [CODELOAD] + NO_TOKEN_URLS:
 		f.sent.clear()
 		await f.get_bytes(u)
 		for s in f.sent:
 			check(not _has_prefix(s.headers, "Authorization"), "get_bytes sends no token to " + u)
 	f.sent.clear()
-	var r: Dictionary = await f.get_bytes(API)
-	check(r.ok, "https bytes request goes out")
+	var r: Dictionary = await f.get_bytes(ZIPBALL)
+	check(r.ok, "api bytes request goes out")
 	check_eq(f.sent.size(), 1, "one bytes request")
+	check(f.sent[0].headers.has("Authorization: Bearer tok"), "api download carries token")
+	check_eq(f.sent[0].max_redirects, 0, "HTTPRequest must not follow redirects with the token")
+	check(f.sent[0].headers.has("Accept: application/vnd.github+json"), "zipball accept")
+	f.sent.clear()
+	await f.get_bytes(API_ASSET)
+	check(f.sent[0].headers.has("Accept: application/octet-stream"), "asset accept")
+
+
+func test_get_bytes_drops_token_on_redirect() -> void:
+	var f := CaptureFetcher.new("tok")
+	f.answers[ZIPBALL] = {"status": 302, "headers": {"location": SIGNED}}
+	var r: Dictionary = await f.get_bytes(ZIPBALL)
+	check(r.ok, "redirect followed: " + str(r.error))
+	check_eq(f.sent.map(func(s): return s.url), [ZIPBALL, SIGNED], "both hops")
+	check(not _has_prefix(f.sent[1].headers, "Authorization"), "signed url gets no token")
+	# A renamed repo redirects inside the API: that hop still needs the token.
+	f.sent.clear()
+	f.answers["https://api.github.com/repositories/1/zipball/v1"] = {"status": 302, "headers": {"location": SIGNED}}
+	f.answers[ZIPBALL] = {"status": 301, "headers": {"location": "https://api.github.com/repositories/1/zipball/v1"}}
+	r = await f.get_bytes(ZIPBALL)
+	check(r.ok and f.sent.size() == 3, "renamed repo followed")
+	check(_has_prefix(f.sent[1].headers, "Authorization"), "api hop keeps token")
+	check(not _has_prefix(f.sent[2].headers, "Authorization"), "last hop drops it")
+
+
+func test_get_bytes_bad_redirects() -> void:
+	var f := CaptureFetcher.new("tok")
+	for loc in ["http://evil.example/x", "", "/relative"]:
+		f.sent.clear()
+		f.answers[ZIPBALL] = {"status": 302, "headers": {"location": loc}}
+		var r: Dictionary = await f.get_bytes(ZIPBALL)
+		check(not r.ok and r.error.contains(ZIPBALL), "refused: '%s'" % loc)
+		check_eq(f.sent.size(), 1, "nothing sent to '%s'" % loc)
+	f.sent.clear()
+	f.answers[ZIPBALL] = {"status": 302, "headers": {"location": ZIPBALL}}
+	var loop: Dictionary = await f.get_bytes(ZIPBALL)
+	check(not loop.ok and loop.error != "", "a redirect loop ends in an error")
+	check_eq(f.sent.size(), HttpFetcher.MAX_REDIRECTS + 1, "loop is bounded")
+	f.answers[ZIPBALL] = {"status": 302, "headers": {"location": SIGNED}}
+	f.answers[SIGNED] = {"status": 500}
+	var failed: Dictionary = await f.get_bytes(ZIPBALL)
+	check(not failed.ok and failed.error.contains(ZIPBALL), "names the original url: " + str(failed.error))
+	check(not failed.error.contains("secret"), "the signed url is not shown")
 
 
 func test_non_https_rejected() -> void:
@@ -146,6 +198,8 @@ func test_rate_limit_message() -> void:
 		check_eq(HttpFetcher._error_for(status, CODELOAD), "%s returned %d" % [CODELOAD, status], "%d elsewhere is plain" % status)
 		check(msg.to_lower().contains("rate limit"), "%d mentions rate limit" % status)
 	check_eq(HttpFetcher._error_for(404, "https://u/x"), "https://u/x returned 404", "404 text")
+	var nf := HttpFetcher._error_for(404, API)
+	check(nf.contains("private") and nf.contains("GITHUB_TOKEN"), "api 404 explains private repos: " + nf)
 	check(HttpFetcher._error_for(500, "https://h/x").contains("500"), "other status in message")
 
 

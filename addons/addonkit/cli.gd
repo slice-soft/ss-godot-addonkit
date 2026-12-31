@@ -22,8 +22,8 @@ Commands:
   outdated                                        list newer versions (reads tags, downloads nothing)
   help                                            show this text
 
-Set GITHUB_TOKEN to raise the GitHub API rate limit (it is only used to list
-tags and releases). Private repositories are not supported yet."""
+Set GITHUB_TOKEN to raise the GitHub API rate limit and to install from private
+repositories the token can read. It is only sent to https://api.github.com/."""
 
 # command -> {usage, min, max positional count, allowed flags}
 const SPEC := {
