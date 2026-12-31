@@ -18,6 +18,8 @@ const REGISTRY_HELP := "A credential is only sent to its own host. Leave it empt
 const TOKEN_URL := "https://github.com/settings/tokens/new?description=addonkit&scopes="
 const INCLUDE_RC_TEXT := "Include RCs"
 const INCLUDE_RC_WARNING := "Release candidates are previews of the next addonkit version. They are tested less than stable releases and may break the dock. Include them in updates?"
+const SHARE_TEXT := "Help addon authors? addonkit can share which public GitHub addons you install, with their version and the addonkit and Godot versions. Nothing about you, this project or private addons."
+const SHARE_URL := "https://github.com/slice-soft/ss-godot-addonkit#sharing-installs"
 const SELF_DIALOG_TEXT := "Update addonkit from %s to %s? Its folder res://addons/addonkit is replaced (addonkit.cfg and addonkit.lock are not touched); restart the editor afterwards."
 
 var _ctl
@@ -60,6 +62,8 @@ var _registry_token_edit: LineEdit
 var _registry_hosts: Label
 var _include_rc_check: CheckBox
 var _include_rc_dialog: ConfirmationDialog
+var _share_check: CheckBox
+var _share_bar: HFlowContainer
 
 
 func _init() -> void:
@@ -74,10 +78,12 @@ func setup(controller) -> void:
 	_ctl.log_line.connect(_on_log)
 	_ctl.rows_changed.connect(_on_rows)
 	_ctl.restart_suggested.connect(_on_restart_suggested)
+	_ctl.share_question.connect(_share_bar.show)
 	_busy = _ctl.busy
 	_show_version(_ctl.self_version())
 	_show_token()
 	_include_rc_check.set_pressed_no_signal(_ctl.include_rc())
+	_share_check.set_pressed_no_signal(_ctl.shares_installs())
 	_update_buttons()
 	_refresh()
 
@@ -163,6 +169,8 @@ func _build() -> void:
 	_restart_bar.add_child(_restart_label)
 	_restart_button = _button(_restart_bar, "RestartButton", "Restart editor", "Save and restart the editor.", _on_restart)
 
+	_build_share_question()
+
 	_log = RichTextLabel.new()
 	_log.name = "Log"
 	_log.bbcode_enabled = false
@@ -211,6 +219,33 @@ func _build_self_update_bar() -> void:
 	_build_include_rc(bar)
 	_build_token(bar)
 	_build_registries(bar)
+	_share_check = CheckBox.new()
+	_share_check.name = "ShareCheck"
+	_share_check.text = "Share installs"
+	_share_check.tooltip_text = "Share which public GitHub addons you install, with their version and the addonkit and Godot versions. Nothing about you, this project or private addons."
+	_share_check.toggled.connect(_on_share_chosen)
+	bar.add_child(_share_check)
+
+
+## The question about sharing installs. It blocks nothing and is shown until
+## answered; closing the editor leaves sharing off.
+func _build_share_question() -> void:
+	_share_bar = HFlowContainer.new()
+	_share_bar.name = "ShareBar"
+	_share_bar.visible = false
+	add_child(_share_bar)
+	var label := Label.new()
+	label.text = SHARE_TEXT
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size = Vector2(240, 0)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_share_bar.add_child(label)
+	_button(_share_bar, "ShareYesButton", "Share", "You can turn it off at any time in the footer.", _on_share_chosen.bind(true))
+	_button(_share_bar, "ShareNoButton", "No, thanks", "addonkit does not ask again.", _on_share_chosen.bind(false))
+	var link := LinkButton.new()
+	link.text = "What is sent?"
+	link.uri = SHARE_URL
+	_share_bar.add_child(link)
 
 
 ## The footer's release-candidate opt-in. Turning it on asks first (with a
@@ -542,6 +577,13 @@ func _on_token_confirmed() -> void:
 	_ctl.set_token(_token_edit.text)
 	_token_edit.text = ""
 	_show_token()
+
+
+func _on_share_chosen(on: bool) -> void:
+	_share_bar.hide()
+	_share_check.set_pressed_no_signal(on)
+	if _ctl != null:
+		_ctl.set_share_installs(on)
 
 
 func _on_registries() -> void:

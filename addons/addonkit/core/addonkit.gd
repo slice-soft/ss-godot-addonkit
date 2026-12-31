@@ -551,12 +551,15 @@ func _apply(st: Dictionary, provider, target: Dictionary, frozen: bool, adopt_na
 		for name in new_lock:
 			keep.append(new_lock[name].url)
 		provider.prune(keep)
+	var installed := []
+	for name in todo:
+		installed.append({"name": name, "source": target[name].source, "version": target[name].version, "url": target[name].url})
 	var owners := {}
 	for n in eff.set:
 		owners[n] = _owner_of(eff.owned, n)
 	for n in eff.remove:
 		owners[n] = _owner_of(old, n)
-	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated,
+	return {"ok": true, "messages": msgs, "error": "", "enable": enable, "disable": removed, "updated": updated, "installed": installed,
 		"autoloads_plan": {"set": eff.set, "remove": eff.remove, "want": eff.want, "owners": owners}}
 
 
@@ -1057,5 +1060,5 @@ static func _sorted(d: Dictionary) -> Array:
 
 static func _fail(error: String, messages: PackedStringArray = PackedStringArray()) -> Dictionary:
 	return {"ok": false, "messages": messages, "error": error,
-		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray(),
+		"enable": PackedStringArray(), "disable": PackedStringArray(), "updated": PackedStringArray(), "installed": [],
 		"autoloads_plan": {"set": {}, "remove": PackedStringArray(), "want": [], "owners": {}}}

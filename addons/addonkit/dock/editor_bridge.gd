@@ -8,6 +8,8 @@ const TOKEN_SETTING := "addonkit/github_token"
 const REGISTRY_TOKENS_SETTING := "addonkit/registry_tokens"
 ## Whether addonkit's self-update offers release candidates (default false).
 const INCLUDE_RC_SETTING := "addonkit/self_update_include_rc"
+## Whether installs of public addons are shared: "ask", "yes" or "no".
+const SHARE_SETTING := "addonkit/share_installs"
 ## Longest scan() waits for the filesystem before giving up.
 const SCAN_TIMEOUT := 30.0
 
@@ -82,6 +84,17 @@ func get_include_rc() -> bool:
 
 func set_include_rc(on: bool) -> void:
 	EditorInterface.get_editor_settings().set_setting(INCLUDE_RC_SETTING, on)
+
+
+## "yes" or "no" once the user chose, "ask" until then.
+func get_share() -> String:
+	var es := EditorInterface.get_editor_settings()
+	var v := str(es.get_setting(SHARE_SETTING)) if es.has_setting(SHARE_SETTING) else ""
+	return v if v in ["yes", "no"] else "ask"
+
+
+func set_share(value: String) -> void:
+	EditorInterface.get_editor_settings().set_setting(SHARE_SETTING, value)
 
 
 ## Rescans res:// and waits for filesystem_changed, at most SCAN_TIMEOUT

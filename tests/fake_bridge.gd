@@ -5,6 +5,7 @@ extends RefCounted
 var token := ""
 var registry_tokens := ""
 var include_rc := false
+var share := "ask"
 var scans := 0
 var restarts := 0
 ## name -> bool; set the starting state before a run.
@@ -35,6 +36,14 @@ func get_registry_tokens() -> String:
 func set_registry_tokens(text: String) -> void:
 	calls.append(["set_registry_tokens", ["<redacted>"]])
 	registry_tokens = text
+
+
+func get_share() -> String:
+	return share
+
+
+func set_share(value: String) -> void:
+	share = value
 
 
 func get_include_rc() -> bool:
