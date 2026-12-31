@@ -14,6 +14,7 @@ const SELF_UPDATE_TEXT := "Update to %s"
 const TOKEN_SET_TEXT := "Token: set"
 const TOKEN_UNSET_TEXT := "Token: not set"
 const TOKEN_HELP := "A GitHub token raises GitHub's limit from 60 to 5000 requests per hour. For that it needs no permissions: create a classic token with no scopes selected. To install from private repositories, use a token that can read them (fine-grained with Contents: read, or classic with the repo scope). It is stored in Editor Settings on this computer, never in the project."
+const REGISTRY_HELP := "A credential is only sent to its own host. Leave it empty to remove the one saved for that host. They are stored in Editor Settings on this computer, never in the project."
 const TOKEN_URL := "https://github.com/settings/tokens/new?description=addonkit&scopes="
 const INCLUDE_RC_TEXT := "Include RCs"
 const INCLUDE_RC_WARNING := "Release candidates are previews of the next addonkit version. They are tested less than stable releases and may break the dock. Include them in updates?"
@@ -52,6 +53,11 @@ var _self_update_dialog: ConfirmationDialog
 var _token_button: Button
 var _token_dialog: ConfirmationDialog
 var _token_edit: LineEdit
+var _registry_button: Button
+var _registry_dialog: ConfirmationDialog
+var _registry_host_edit: LineEdit
+var _registry_token_edit: LineEdit
+var _registry_hosts: Label
 var _include_rc_check: CheckBox
 var _include_rc_dialog: ConfirmationDialog
 
@@ -204,6 +210,7 @@ func _build_self_update_bar() -> void:
 	add_child(_self_update_dialog)
 	_build_include_rc(bar)
 	_build_token(bar)
+	_build_registries(bar)
 
 
 ## The footer's release-candidate opt-in. Turning it on asks first (with a
@@ -253,6 +260,34 @@ func _build_token(bar: HFlowContainer) -> void:
 	add_child(_token_dialog)
 
 
+## The footer's registry credentials: one host at a time. Values are never shown.
+func _build_registries(bar: HFlowContainer) -> void:
+	_registry_button = _button(bar, "RegistryButton", "Registries", "Set the credentials of registries that need them.", _on_registries)
+	_registry_dialog = ConfirmationDialog.new()
+	_registry_dialog.name = "RegistryDialog"
+	_registry_dialog.title = "Registry credentials"
+	_registry_dialog.ok_button_text = "Save"
+	_registry_dialog.confirmed.connect(_on_registry_confirmed)
+	var box := VBoxContainer.new()
+	_registry_dialog.add_child(box)
+	var help := Label.new()
+	help.text = REGISTRY_HELP
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	help.custom_minimum_size = Vector2(360, 0)
+	box.add_child(help)
+	_registry_hosts = Label.new()
+	_registry_hosts.name = "RegistryHosts"
+	_registry_hosts.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_registry_hosts)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	box.add_child(grid)
+	_registry_host_edit = _edit(grid, "RegistryHostEdit", "Host", "example.com")
+	_registry_token_edit = _edit(grid, "RegistryTokenEdit", "Credential", "token, or user:password")
+	_registry_token_edit.secret = true
+	add_child(_registry_dialog)
+
+
 func _build_add_dialog() -> void:
 	_add_dialog = ConfirmationDialog.new()
 	_add_dialog.name = "AddDialog"
@@ -262,7 +297,7 @@ func _build_add_dialog() -> void:
 	grid.columns = 2
 	_add_dialog.add_child(grid)
 	_name_edit = _edit(grid, "NameEdit", "Name", "my-addon")
-	_source_edit = _edit(grid, "SourceEdit", "Source", "github:owner/repo")
+	_source_edit = _edit(grid, "SourceEdit", "Source", "github:owner/repo or registry:https://\u2026")
 	_range_edit = _edit(grid, "RangeEdit", "Version range", "latest")
 	grid.add_child(Control.new())
 	_adopt_check = CheckBox.new()
@@ -509,6 +544,24 @@ func _on_token_confirmed() -> void:
 	_show_token()
 
 
+func _on_registries() -> void:
+	if _ctl == null or _busy:
+		return
+	var hosts: PackedStringArray = _ctl.registry_hosts()
+	_registry_hosts.text = "Saved: " + (", ".join(hosts) if not hosts.is_empty() else "none")
+	_registry_host_edit.text = ""
+	_registry_token_edit.text = ""
+	_registry_dialog.popup_centered()
+	_registry_host_edit.grab_focus()
+
+
+func _on_registry_confirmed() -> void:
+	if _ctl == null:
+		return
+	_ctl.set_registry_token(_registry_host_edit.text, _registry_token_edit.text)
+	_registry_token_edit.text = ""
+
+
 func _on_nothing_selected() -> void:
 	_table.deselect_all()
 	_update_buttons()
@@ -534,7 +587,7 @@ func _update_buttons() -> void:
 		b.disabled = _busy
 	for b in _row_buttons:
 		b.disabled = _busy or none
-	for b in [_restart_button, _check_self_button, _self_update_button, _token_button, _include_rc_check]:
+	for b in [_restart_button, _check_self_button, _self_update_button, _token_button, _registry_button, _include_rc_check]:
 		if b != null:
 			b.disabled = _busy
 

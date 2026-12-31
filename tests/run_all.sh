@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every tests/test_*.gd headlessly, then the headless boot check. Usage: GODOT=/path/to/godot bash tests/run_all.sh
+# Runs every tests/test_*.gd headlessly, then the headless boot and registry checks. Usage: GODOT=/path/to/godot bash tests/run_all.sh
 cd "$(dirname "$0")/.." || exit 1
 GODOT="${GODOT:-godot}"
 
@@ -33,6 +33,14 @@ if bash tests/headless_boot.sh; then
 else
 	fail=1
 	summary+="headless_boot.sh ... FAILED"$'\n'
+fi
+
+echo "----- registry -----"
+if bash tests/registry.sh; then
+	summary+="registry.sh ... PASS"$'\n'
+else
+	fail=1
+	summary+="registry.sh ... FAILED"$'\n'
 fi
 
 echo "----- summary -----"

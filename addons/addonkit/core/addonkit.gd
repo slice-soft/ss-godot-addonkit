@@ -43,7 +43,7 @@ const Semver = preload("res://addons/addonkit/core/semver.gd")
 const Resolver = preload("res://addons/addonkit/core/resolver.gd")
 const Installer = preload("res://addons/addonkit/core/installer.gd")
 const Archive = preload("res://addons/addonkit/core/archive.gd")
-const SourceGithub = preload("res://addons/addonkit/core/source_github.gd")
+const Sources = preload("res://addons/addonkit/core/sources.gd")
 const GithubProvider = preload("res://addons/addonkit/core/github_provider.gd")
 const LockPlan = preload("res://addons/addonkit/core/lock_plan.gd")
 const Effects = preload("res://addons/addonkit/core/effects.gd")
@@ -117,7 +117,7 @@ func add(name: String, source: String, range_str: String, adopt: bool) -> Dictio
 	if not Installer.valid_name(name):
 		return _fail("\"%s\": not a valid addon name; use a plain folder name such as my-addon." % name)
 	if not ConfigIO.parse_source(source).ok:
-		return _fail("%s: invalid source '%s'; use github:<owner>/<repo>." % [name, source])
+		return _fail("%s: invalid source '%s'; use %s." % [name, source, ConfigIO.SOURCE_FORMS])
 	if range_str != "" and not Semver.parse_range(range_str).ok:
 		return _fail("%s: invalid version range '%s'; use ^X.Y.Z, ~X.Y.Z, =X.Y.Z or *." % [name, range_str])
 	var st := _load()
@@ -344,6 +344,7 @@ func _install(frozen: bool, adopt_name: String, cmd: String) -> Dictionary:
 ## Resolves the manifest and turns the picks into a target with download urls.
 ## An unchanged pick (same tag, url and source as the lock) keeps the locked
 ## sha256, so it is verified when reinstalled and skipped when already present.
+## A new pick from a registry is verified against the sha256 of its index.
 func _resolve_target(st: Dictionary, provider, mode: String, opts: Dictionary) -> Dictionary:
 	var res: Dictionary = await Resolver.new().resolve(st.manifest, provider, mode, opts)
 	if not res.ok:
@@ -359,7 +360,7 @@ func _resolve_target(st: Dictionary, provider, mode: String, opts: Dictionary) -
 		var same: bool = not old.is_empty() and old.tag == pick.tag and old.url == u.url and old.source == source
 		target[name] = {
 			"version": Semver.to_str(pick.version), "tag": pick.tag, "url": u.url,
-			"sha256": old.sha256 if same else "", "path_hint": str(pick.spec.get("path", "")),
+			"sha256": old.sha256 if same else str(u.get("sha256", "")), "path_hint": str(pick.spec.get("path", "")),
 			"source": source, "requested_by": pick.requested_by,
 		}
 	return {"ok": true, "target": target, "error": ""}
@@ -1030,7 +1031,7 @@ func _load() -> Dictionary:
 
 
 func _provider():
-	return GithubProvider.new(SourceGithub.new(_fetcher), _fetcher, cache_root)
+	return GithubProvider.new(Sources.new(_fetcher), _fetcher, cache_root)
 
 
 ## The manifest file's bytes, or null when it does not exist.

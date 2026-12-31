@@ -20,7 +20,7 @@ func _init(fetcher) -> void:
 ## Returns {ok, versions: Array[{version, tag}], error}; ascending, de-duplicated.
 func list_versions(name: String, spec: Dictionary) -> Dictionary:
 	var src := ConfigIO.parse_source(str(spec.get("source", "")))
-	if not src.ok:
+	if not src.ok or src.kind != "github":
 		return _fail_versions("%s: invalid source '%s' (expected github:<owner>/<repo>)" % [name, spec.get("source", "")])
 	var key := "%s/%s" % [src.owner, src.repo]
 	if not _tag_cache.has(key):
@@ -43,7 +43,7 @@ func list_versions(name: String, spec: Dictionary) -> Dictionary:
 ## accept a token; they hold no credentials, so they are safe in the lockfile.
 func download_url(name: String, spec: Dictionary, tag: String) -> Dictionary:
 	var src := ConfigIO.parse_source(str(spec.get("source", "")))
-	if not src.ok:
+	if not src.ok or src.kind != "github":
 		return {"ok": false, "url": "", "error": "%s: invalid source '%s' (expected github:<owner>/<repo>)" % [name, spec.get("source", "")]}
 	var priv := await _is_private(src.owner, src.repo)
 	if not priv.ok:

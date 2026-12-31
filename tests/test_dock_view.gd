@@ -190,7 +190,7 @@ func test_add_dialog_runs_add() -> void:
 	_n(dock, "AddButton").pressed.emit()
 	var dlg: ConfirmationDialog = _n(dock, "AddDialog")
 	check(dlg is ConfirmationDialog, "AddDialog is a ConfirmationDialog")
-	check_eq(_n(dock, "SourceEdit").placeholder_text, "github:owner/repo", "source placeholder")
+	check_eq(_n(dock, "SourceEdit").placeholder_text, "github:owner/repo or registry:https://\u2026", "source placeholder")
 	check_eq(_n(dock, "RangeEdit").placeholder_text, "latest", "range placeholder")
 	check(_n(dock, "AdoptCheck") is CheckBox, "AdoptCheck is a CheckBox")
 	_n(dock, "NameEdit").text = "dialogue"
@@ -483,4 +483,40 @@ func test_include_rc_check_reflects_setting() -> void:
 	check_eq(box.button_pressed, true, "checked from the start")
 	check_eq(_n(dock, "IncludeRcDialog").visible, false, "no dialog for the stored state")
 	check_eq(t.bridge.calls.filter(func(c): return c[0] == "set_include_rc"), [], "showing the state writes nothing")
+	dock.free()
+
+
+func test_registry_dialog() -> void:
+	var t := _world("dv_registry")
+	var dock: Control = await _dock(t)
+	var btn: Button = _n(dock, "RegistryButton")
+	var dlg: ConfirmationDialog = _n(dock, "RegistryDialog")
+	var host: LineEdit = _n(dock, "RegistryHostEdit")
+	var value: LineEdit = _n(dock, "RegistryTokenEdit")
+	check_eq(value.secret, true, "credential is secret")
+	btn.pressed.emit()
+	await process_frame
+	check_eq(_n(dock, "RegistryHosts").text, "Saved: none", "none at first")
+	host.text = " https://Empresa.jfrog.io/artifactory/godot "
+	value.text = " me:s3cret "
+	dlg.confirmed.emit()
+	check_eq(t.bridge.registry_tokens, "empresa.jfrog.io=me:s3cret", "saved by host")
+	check_eq(value.text, "", "field emptied")
+	host.text = "h.io:8443"
+	value.text = "tok"
+	dlg.confirmed.emit()
+	btn.pressed.emit()
+	await process_frame
+	check_eq(_n(dock, "RegistryHosts").text, "Saved: empresa.jfrog.io, h.io:8443", "hosts listed, not values")
+	host.text = "not a host"
+	value.text = "zzz"
+	dlg.confirmed.emit()
+	host.text = "h.io:8443"
+	value.text = ""
+	dlg.confirmed.emit()
+	check_eq(t.bridge.registry_tokens, "empresa.jfrog.io=me:s3cret", "bad host ignored, empty removes one")
+	check_eq(t.bridge.token, "", "the GitHub token is not touched")
+	var log_text: String = _n(dock, "Log").get_parsed_text()
+	check(not log_text.contains("s3cret") and not log_text.contains("zzz"), "credentials never logged")
+	dlg.hide()
 	dock.free()

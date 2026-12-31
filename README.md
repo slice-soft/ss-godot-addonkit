@@ -18,7 +18,7 @@
 
 # addonkit
 
-addonkit is a dependency manager for Godot addons, written in pure GDScript. It installs addons from GitHub releases or tags, resolves the dependencies those addons declare, and records the exact result in a lockfile. It runs as an editor plugin or headless from the command line.
+addonkit is a dependency manager for Godot addons, written in pure GDScript. It installs addons from GitHub releases or tags, or from your own [registry](#registries), resolves the dependencies those addons declare, and records the exact result in a lockfile. It runs as an editor plugin or headless from the command line.
 
 Status: early (v0). Interfaces may change. Requires Godot 4.3 or newer.
 
@@ -43,7 +43,7 @@ ss-gameforge-dialogue={
 }
 ```
 
-`source` is required (`github:<owner>/<repo>`). `version` is a range (default `*`): `^1.4.0` (or plain `1.4.0`), `~1.4.0`, `=1.4.0`, `*`. Optional keys: `tag_prefix`, `path` (folder inside the zip), `asset` (release asset name to prefer).
+`source` is required: `github:<owner>/<repo>`, or `registry:https://<host>/<folder>` (see [Registries](#registries)). `version` is a range (default `*`): `^1.4.0` (or plain `1.4.0`), `~1.4.0`, `=1.4.0`, `*`. Optional keys: `tag_prefix`, `path` (folder inside the zip), `asset` (release asset name to prefer).
 
 An addon can declare its own dependencies in the same format, in a `[dependencies]` section of its `plugin.cfg`. addonkit installs those too, picking the lowest version that satisfies every requester.
 
@@ -103,7 +103,7 @@ Enable addonkit under Project Settings > Plugins and an **Addons** dock appears 
 | Install | Install the versions in `addonkit.lock`, resolving whatever is missing (the CLI's `install`). |
 | Update all | Move every addon to the newest version its range allows. |
 | Outdated | Print the addons that have a newer version to the log. |
-| Add | Add an addon from GitHub: name, `github:owner/repo`, a version range and "Adopt" to take over an existing `res://addons/<name>` folder. An empty range means the latest release (`^latest`). |
+| Add | Add an addon: name, source, a version range and "Adopt" to take over an existing `res://addons/<name>` folder. An empty range means the latest release (`^latest`). |
 | Refresh | Reload the table from `addonkit.cfg` and `addonkit.lock`. |
 | Update | Update the selected addon. |
 | Remove | Remove the selected addon (after a confirmation) and any dependencies nothing else needs. Its plugin is disabled before its folder is deleted. |
@@ -134,11 +134,12 @@ godot --headless -s res://addons/addonkit/cli.gd -- <command>
 | Command | What it does |
 | --- | --- |
 | `install [--frozen]` | Install everything in `addonkit.cfg`, following `addonkit.lock` when it is up to date. |
-| `add <name> <github:owner/repo> [range] [--adopt]` | Add a dependency (range defaults to `^latest`: the newest release). `--adopt` takes over an addon folder that already exists. |
+| `add <name> <source> [range] [--adopt]` | Add a dependency (range defaults to `^latest`: the newest release). `--adopt` takes over an addon folder that already exists. |
 | `update [name]` | Move one addon, or all, to the newest version their ranges allow. |
 | `remove <name>` | Remove an addon and any dependencies nothing else needs. |
 | `why <name>` | Show what requires an addon. |
-| `outdated` | List locked addons with a newer version: `name current -> wanted` (highest version the range allows), plus `(latest X, outside range R)` when a newer one is out of range. Reads GitHub tags only; downloads nothing. |
+| `outdated` | List locked addons with a newer version: `name current -> wanted` (highest version the range allows), plus `(latest X, outside range R)` when a newer one is out of range. Reads GitHub tags and registry indexes only; downloads no archive. |
+| `index <folder> [name]` | Write the `index.json` of a registry folder from its `.zip` files. |
 | `help` | Print usage. |
 
 Plugins: addonkit enables the editor plugin of an addon the first time it enters `addonkit.lock` (for example after `add`, or a new dependency). Addons already in the lock, and a folder taken over with `--adopt`, keep whatever enabled state `project.godot` has when they are (re)installed or updated, so a plugin you disabled stays disabled and a fresh clone's `project.godot` is left as committed. Removed addons are dropped from the enabled list. Only the `enabled=` line of `[editor_plugins]` is ever edited.
@@ -159,7 +160,7 @@ Upgrading from 0.1.0: consumer metadata in `addonkit.cfg` applies on the next `i
 
 ## Download cache
 
-Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project user data folder, keyed by the project name), so each version is downloaded once. A cached zip that is corrupt is downloaded again. After every `install`, `add`, `update` or `remove` that writes the lock, the cache is pruned to the archives `addonkit.lock` references. `outdated` only reads GitHub tag lists and downloads nothing.
+Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project user data folder, keyed by the project name), so each version is downloaded once. A cached zip that is corrupt is downloaded again. After every `install`, `add`, `update` or `remove` that writes the lock, the cache is pruned to the archives `addonkit.lock` references. `outdated` downloads no archive.
 
 ## GitHub token
 
@@ -181,13 +182,63 @@ A private archive is downloaded through the GitHub API. GitHub answers with a re
 
 Everyone who installs the project, CI included, needs a token of their own with access. In GitHub Actions the automatic `GITHUB_TOKEN` only reads the repository of the workflow, so store another token as a secret for the rest. Older versions of addonkit cannot install a lock that has private repositories.
 
+## Registries
+
+A registry is a folder on any https server, such as Artifactory, Nexus, Cloudflare R2 or your own. Each addon has its own folder, with its `.zip` files and an `index.json`:
+
+```ini
+my-addon={
+"source": "registry:https://example.com/godot/my-addon",
+"version": "^1.2.0"
+}
+```
+
+Ranges, dependencies, the lockfile and `--frozen` work as with GitHub. An addon in a registry can depend on addons from GitHub, and the other way around.
+
+### Publish
+
+Put the `.zip` files in a folder named after the addon and run `index`, with an absolute path:
+
+```
+godot --headless -s res://addons/addonkit/cli.gd -- index /path/to/my-addon
+```
+
+It reads each version from the addon's `plugin.cfg` and writes:
+
+```json
+{
+	"format": 1,
+	"name": "my-addon",
+	"versions": {
+		"1.2.0": {"file": "my-addon-1.2.0.zip", "sha256": "..."}
+	}
+}
+```
+
+Then upload the folder. For the next release you only need the current `index.json` and the new `.zip`: versions already listed stay. A listed version cannot change, because its sha256 is in other people's lockfiles; publish a new version instead. Upload the `.zip` before the index.
+
+### Credentials
+
+A credential is a token, sent as `Bearer`, or `user:password`, sent as `Basic`. addonkit sends it only to its own host, matched whole and with its port. If the server redirects a download to another host, the credential is left out.
+
+- **Editor:** the **Registries** button in the dock footer. They are stored in Editor Settings as `addonkit/registry_tokens`, never in the project.
+- **CLI and CI:** the `ADDONKIT_REGISTRY_TOKENS` environment variable, with `;` between hosts:
+
+```
+ADDONKIT_REGISTRY_TOKENS="example.com=my-token;other.example:8443=user:password"
+```
+
+The dock reads both; Editor Settings win for the same host. The first install of a version is checked against the sha256 in the index, and later ones against `addonkit.lock`.
+
+This is tested with a local https server, not yet with Artifactory or Nexus themselves. Older versions of addonkit cannot read a project that uses registries.
+
 ## Tests
 
 ```
 GODOT=/path/to/godot bash tests/run_all.sh
 ```
 
-This also runs `tests/headless_boot.sh`, which installs a fixture with an autoload and extra paths into a throwaway project and boots it headless.
+This also runs `tests/headless_boot.sh`, which installs a fixture with an autoload and extra paths into a throwaway project and boots it headless, and `tests/registry.sh`, which installs from a local https registry (it needs `openssl` and `python3`).
 
 ## Releases
 

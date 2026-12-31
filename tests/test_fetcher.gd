@@ -153,7 +153,7 @@ func test_get_bytes_drops_token_on_redirect() -> void:
 
 func test_get_bytes_bad_redirects() -> void:
 	var f := CaptureFetcher.new("tok")
-	for loc in ["http://evil.example/x", "", "/relative"]:
+	for loc in ["http://evil.example/x", "", "//evil.example/x", "relative"]:
 		f.sent.clear()
 		f.answers[ZIPBALL] = {"status": 302, "headers": {"location": loc}}
 		var r: Dictionary = await f.get_bytes(ZIPBALL)

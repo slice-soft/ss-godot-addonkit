@@ -23,6 +23,7 @@ signal restart_suggested(names: PackedStringArray)
 
 const Semver = preload("res://addons/addonkit/core/semver.gd")
 const Installer = preload("res://addons/addonkit/core/installer.gd")
+const Credentials = preload("res://addons/addonkit/core/credentials.gd")
 
 const SELF_NAME := "addonkit"
 const SELF_ERROR := "addonkit cannot manage itself through addonkit.cfg; use \"Check updates\" in the dock footer."
@@ -80,6 +81,32 @@ func set_token(token: String) -> void:
 	var t := token.strip_edges()
 	_bridge.set_token(t)
 	log_line.emit("GitHub token saved in Editor Settings." if t != "" else "GitHub token cleared.", false)
+
+
+## Hosts with a credential saved in Editor Settings, sorted.
+func registry_hosts() -> PackedStringArray:
+	var hosts := PackedStringArray(Credentials.parse(_bridge.get_registry_tokens()).keys())
+	hosts.sort()
+	return hosts
+
+
+## Saves the credential of a registry host (a url is accepted too); empty
+## removes it. The log names the host, never the value.
+func set_registry_token(host: String, credential: String) -> bool:
+	var h := host.strip_edges()
+	h = Credentials.host_of(h if h.contains("://") else "https://" + h)
+	var value := credential.strip_edges()
+	if h == "" or value.contains("\n"):
+		log_line.emit("Registry credential not saved: write a host such as example.com or example.com:8443.", true)
+		return false
+	var tokens := Credentials.parse(_bridge.get_registry_tokens())
+	if value == "":
+		tokens.erase(h)
+	else:
+		tokens[h] = value
+	_bridge.set_registry_tokens(Credentials.to_text(tokens))
+	log_line.emit(("Credential for %s saved in Editor Settings." if value != "" else "Credential for %s cleared.") % h, false)
+	return true
 
 
 ## True when addonkit's self-update offers release candidates too (the
