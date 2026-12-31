@@ -60,5 +60,5 @@ func test_usage_token_wording() -> void:
 	var usage: String = Cli.USAGE
 	check(usage.contains("GITHUB_TOKEN"), "usage mentions GITHUB_TOKEN")
 	check(usage.contains("rate limit"), "usage says it raises the rate limit")
-	check(usage.contains("not supported yet"), "usage says private repos are not supported yet")
-	check(not usage.contains("reach private repos"), "usage does not promise private repo access")
+	check(usage.contains("private"), "usage says private repos work with the token")
+	check(not usage.contains("not supported"), "no stale limitation")

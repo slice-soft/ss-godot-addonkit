@@ -4,6 +4,12 @@ extends RefCounted
 ## methods; implementations may be coroutines or plain functions.
 
 
+## True when requests to the GitHub API carry a token, so private repositories
+## may be readable.
+func has_token() -> bool:
+	return false
+
+
 ## Returns {ok: bool, status: int, data: Variant, headers: Dictionary, error: String}.
 func get_json(_url: String) -> Dictionary:
 	return {"ok": false, "status": 0, "data": null, "headers": {}, "error": "not implemented"}

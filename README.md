@@ -163,14 +163,23 @@ Downloaded archives are cached in `user://addonkit/cache` (Godot's per-project u
 
 ## GitHub token
 
-Unauthenticated GitHub API calls are limited to 60 requests per hour; with a token the limit is 5000. The token needs no permissions: [create a classic token with no scopes selected](https://github.com/settings/tokens/new?description=addonkit&scopes=). Then give it to addonkit:
+Unauthenticated GitHub API calls are limited to 60 requests per hour; with a token the limit is 5000. For public repositories the token needs no permissions: [create a classic token with no scopes selected](https://github.com/settings/tokens/new?description=addonkit&scopes=). Then give it to addonkit:
 
 - **Editor:** press the **Token** button in the dock footer (it shows whether a token is set), paste the token and press **Save**; saving an empty field clears it. The dialog also links to GitHub's token page. The token is stored in Editor Settings as `addonkit/github_token` (a password field, also editable under Editor > Editor Settings), in the editor's own settings outside your project, so it is never committed.
 - **CLI:** the `GITHUB_TOKEN` environment variable. The dock also falls back to it when the editor setting is empty.
 
-The token is read fresh for every command. addonkit uses it only for GitHub API calls (listing tags and releases): it is only sent with requests whose url starts with `https://api.github.com/`, never with downloads, and is never written into your project. addonkit only fetches `https://` urls.
+The token is read fresh for every command. It is only sent with requests whose url starts with `https://api.github.com/`, and is never written into your project. addonkit only fetches `https://` urls.
 
-Private repositories are not supported yet: downloads never carry the token, so a private repo's archive cannot be fetched.
+### Private repositories
+
+A private GitHub repository is declared like any other (`github:<owner>/<repo>`). addonkit needs a token that can read it:
+
+- **Fine-grained token (recommended):** give it access to that repository with the **Contents: read** permission.
+- **Classic token:** the `repo` scope. It opens every private repository you can reach, for writing too.
+
+A private archive is downloaded through the GitHub API. GitHub answers with a redirect to a signed address on another host, and addonkit follows it without the token. `addonkit.lock` records the API address and the sha256, never the token or the signed address.
+
+Everyone who installs the project, CI included, needs a token of their own with access. In GitHub Actions the automatic `GITHUB_TOKEN` only reads the repository of the workflow, so store another token as a secret for the rest. Older versions of addonkit cannot install a lock that has private repositories.
 
 ## Tests
 

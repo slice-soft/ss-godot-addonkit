@@ -8,6 +8,11 @@ const HttpFetcher = preload("res://addons/addonkit/core/http_fetcher.gd")
 var routes: Dictionary = {}
 var calls: Array[String] = []
 var byte_calls: Array[String] = []
+var token: bool = false
+
+
+func has_token() -> bool:
+	return token
 
 
 func _lookup(url: String) -> Dictionary:
